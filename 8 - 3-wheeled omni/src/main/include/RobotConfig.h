@@ -10,6 +10,7 @@
 // yaw_stability_config: autonomous zero-motion heading stabilization.
 // position_control_config: shared final XY braking/settling/correction behavior.
 // tape_test_config: tape approach and scan settings.
+// lift_config: M3 Teleop lift, limits, jog limits and unknown Z conversion.
 
 // On-demand USB still photos; no colour-processing or continuous capture.
 namespace camera_config {
@@ -33,7 +34,7 @@ static constexpr double TELEOP_YAW_ACCELERATION_DPS2=45;
 static constexpr double TELEOP_YAW_SIGN=1;
 static constexpr int TITAN_CAN_ID=42,TITAN_MOTOR_FREQUENCY_HZ=15600;
 static constexpr int WHEEL_COUNT=3;
-// Top view: M0 upper-left, M1 rear/bottom, M2 upper-right. M3 is unused.
+// Top view: M0 upper-left, M1 rear/bottom, M2 upper-right. M3 is the Z lift.
 static constexpr int WHEEL_TITAN_PORT[WHEEL_COUNT]={0,1,2};
 static constexpr const char* WHEEL_NAME[WHEEL_COUNT]={"Front left","Rear","Front right"};
 // Body +X is forward (TOP of supplied picture), +Y is left; yaw is CCW.
@@ -81,6 +82,17 @@ static constexpr double SONAR_MIN_RANGE_MM=20,SONAR_MAX_RANGE_MM=4000,SONAR_READ
 static constexpr int IR_COUNT=2,IR_ANALOG_CHANNEL[IR_COUNT]={0,1};
 static constexpr double IR_MIN_RANGE_MM=100,IR_MAX_RANGE_MM=800,IR_MAX_INPUT_V=5;
 static constexpr double SENSOR_UPDATE_PERIOD_S=0.050,SENSOR_STALE_S=0.200;
+}
+
+namespace lift_config {
+static constexpr int TITAN_PORT=3,UPPER_LIMIT_DIO=9,LOWER_LIMIT_DIO=8;
+// Confirmed NO switches: pressing closes signal to ground.
+static constexpr bool UPPER_ACTIVE_LEVEL=false,LOWER_ACTIVE_LEVEL=false;
+static constexpr double UP_OUTPUT=0.20,DOWN_OUTPUT=0.15;
+static constexpr double MAX_HOLD_S=3.0,STALL_GRACE_S=0.30,NO_PROGRESS_S=0.60,PROGRESS_COUNTS=1;
+static constexpr double ENDPOINT_SETTLE_S=0.10;
+static constexpr double MM_PER_ENCODER_COUNT=0; // unknown: enter after mechanism calibration
+static constexpr int DEFAULT_UP_SIGN=1; // provisional; confirm physical direction on Lift tab
 }
 
 namespace wheel_drive_config {

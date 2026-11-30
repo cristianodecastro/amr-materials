@@ -5,6 +5,7 @@
 #include <vector>
 
 #include <frc/AnalogInput.h>
+#include <frc/DigitalInput.h>
 #include <frc/SPI.h>
 #include <frc/Ultrasonic.h>
 #include <frc/Timer.h>
@@ -40,6 +41,14 @@ class Hardware {
   bool HasDriveFault() const { return wheelDrive_.HasFault(); }
   std::string GetDriveStatus() const;
   void StopDrive();
+  void StopLift();
+  void SetLiftOutput(double logicalOutput,int upSign,bool directionVerified);
+  double GetLiftEncoderRaw() { return liftEncoder_.GetRaw(); }
+  double GetLiftCommand() const { return liftCommand_; }
+  bool LiftUpperRaw() { return upperLiftLimit_.Get(); }
+  bool LiftLowerRaw() { return lowerLiftLimit_.Get(); }
+  bool LiftUpperPressed() { return LiftUpperRaw()==lift_config::UPPER_ACTIVE_LEVEL; }
+  bool LiftLowerPressed() { return LiftLowerRaw()==lift_config::LOWER_ACTIVE_LEVEL; }
   void SetAutonomousDriveEnabled(bool enabled) { autonomousDriveEnabled_=enabled; }
 
   double GetYawDegrees();
@@ -87,6 +96,12 @@ class Hardware {
   studica::TitanQuadEncoder frontRightEncoder_{
       frontRightMotor_, localization_config::WHEEL_TITAN_PORT[2],
       localization_config::ENCODER_MM_PER_COUNT};
+  studica::TitanQuad liftMotor_{localization_config::TITAN_CAN_ID,
+      localization_config::TITAN_MOTOR_FREQUENCY_HZ,lift_config::TITAN_PORT};
+  studica::TitanQuadEncoder liftEncoder_{liftMotor_,lift_config::TITAN_PORT,1.0}; // raw counts, not wheel mm
+  frc::DigitalInput upperLiftLimit_{lift_config::UPPER_LIMIT_DIO};
+  frc::DigitalInput lowerLiftLimit_{lift_config::LOWER_LIMIT_DIO};
+  double liftCommand_=0;
 
   frc::Ultrasonic frontSonar_{localization_config::SONARS[0].triggerDio,
                             localization_config::SONARS[0].echoDio};
@@ -150,6 +165,8 @@ class RobotSubsystem : public frc2::SubsystemBase {
   void InitializeSensingDashboard();
   void InitializeNavigationDashboard();
   void InitializeTapeDashboard();
+  void InitializeLiftDashboard();
+  void UpdateTeleopLift(double now);
   void UpdateStartingAreaSelection();
   void UpdateGoalSelection();
   void UpdateTeleopDrive(double dt);
@@ -178,6 +195,11 @@ class RobotSubsystem : public frc2::SubsystemBase {
   std::string routineNotice_;
   frc::Joystick driver_{localization_config::DRIVER_JOYSTICK_PORT};
   TeleopDriveController teleopDrive_;
+  TeleopLiftController teleopLift_;
+  frc::SendableChooser<int> liftDirectionChooser_;
+  nt::NetworkTableEntry liftDirectionVerified_;
+  int liftUpSign_=lift_config::DEFAULT_UP_SIGN;
+  bool liftVerified_=false;
   bool driverConnected_=false;
   double driverRawX_=0,driverRawY_=0;
   double driverRightX_=0;

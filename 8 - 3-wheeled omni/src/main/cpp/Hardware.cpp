@@ -11,10 +11,12 @@
 
 namespace {
 constexpr bool PortsValid() {
+  if (lift_config::TITAN_PORT<0 || lift_config::TITAN_PORT>3 || lift_config::UPPER_LIMIT_DIO==lift_config::LOWER_LIMIT_DIO) return false;
   for (int i=0;i<3;++i) {
     if ((localization_config::WHEEL_MOTOR_SIGN[i]!=1 && localization_config::WHEEL_MOTOR_SIGN[i]!=-1) ||
         (localization_config::WHEEL_ENCODER_SIGN[i]!=1 && localization_config::WHEEL_ENCODER_SIGN[i]!=-1)) return false;
     const int port=localization_config::WHEEL_TITAN_PORT[i];
+    if (port==lift_config::TITAN_PORT) return false;
     if (port<0 || port>3) return false;
     for (int j=0;j<i;++j) if (port==localization_config::WHEEL_TITAN_PORT[j]) return false;
   }
@@ -47,6 +49,23 @@ Hardware::Hardware() {
   cobra_.reset(new studica::Cobra(static_cast<float>(cobra_config::COBRA_REFERENCE_V)));
   ResetDriveEncoders();
   StopDrive();
+  StopLift();
+}
+
+void Hardware::StopLift() { liftMotor_.Set(0); liftCommand_=0; }
+void Hardware::SetLiftOutput(double logicalOutput,int upSign,bool directionVerified) {
+  if (!TeleopMotorMotionAllowed() || !std::isfinite(logicalOutput) || (upSign!=1 && upSign!=-1)) {
+    StopLift(); return;
+  }
+  const bool upper=LiftUpperPressed(),lower=LiftLowerPressed();
+  if ((upper && lower) || (!directionVerified && (upper || lower)) ||
+      (logicalOutput>0 && upper) || (logicalOutput<0 && lower)) {
+    StopLift(); return;
+  }
+  const double cap=logicalOutput>0?lift_config::UP_OUTPUT:lift_config::DOWN_OUTPUT;
+  const int percent=motor_output::TitanPercent(logicalOutput*upSign,cap);
+  liftCommand_=percent/100.0;
+  liftMotor_.Set(motor_output::TitanSetArgument(percent));
 }
 
 void Hardware::ResetDriveEncoders() {

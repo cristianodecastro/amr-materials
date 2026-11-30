@@ -106,3 +106,56 @@ constexpr bool CommonSaturationAndFaultStops() {
 }
 static_assert(CommonSaturationAndFaultStops(),"Common electrical cap preserves ratios; neutral/fault stops all motors");
 }
+
+static_assert(lift_config::TITAN_PORT==3 && lift_config::UPPER_LIMIT_DIO==9 && lift_config::LOWER_LIMIT_DIO==8,
+              "Lift is M3; upper DIO9; bottom DIO8, separate from the three drive motors");
+static_assert(!lift_config::UPPER_ACTIVE_LEVEL && !lift_config::LOWER_ACTIVE_LEVEL,"Confirmed NO switches close to ground");
+constexpr bool LiftDirectionAndLimitInterlocks() {
+  TeleopLiftController lift;
+  lift.Update(false,true,0,false,false,0,0,true); if (lift.Output()!=0) return false;
+  lift.Update(true,true,0,false,false,0,0.02,true); if (lift.Output()!=0) return false;
+  lift.Update(true,true,-1,false,false,0,0.04,true);
+  lift.Update(true,true,0,false,false,0,0.06,true); if (lift.Output()!=lift_config::UP_OUTPUT) return false;
+  lift.Update(true,true,0,true,false,1,0.08,true); if (lift.Output()!=0) return false;
+  lift.Update(true,true,0,false,false,1,0.10,true); if (lift.Output()!=0) return false; // no switch-bounce restart
+  lift.Update(true,true,180,true,false,1,0.12,true); if (lift.Output()!=-lift_config::DOWN_OUTPUT) return false; // retreat allowed
+  lift.Update(true,true,180,false,true,0,0.14,true); if (lift.Output()!=0) return false;
+  lift.Update(true,true,-1,false,true,0,0.16,true);
+  lift.Update(true,true,0,false,true,0,0.18,true); if (lift.Output()!=lift_config::UP_OUTPUT) return false;
+  lift.Update(true,true,0,true,true,0,0.20,true); if (lift.Output()!=0 || lift.Armed()) return false;
+  lift.Update(true,false,0,false,false,0,0.22,true); return lift.Output()==0;
+}
+static_assert(LiftDirectionAndLimitInterlocks(),"Lift needs neutral after enable; each end blocks travel toward it, retreat remains available");
+constexpr bool UnknownLiftDirectionStopsAtEitherEnd() {
+  TeleopLiftController lift;
+  lift.Update(true,true,-1,false,false,0,0,false);
+  lift.Update(true,true,0,false,false,0,0.02,false); if (lift.Output()==0) return false;
+  lift.Update(true,true,0,false,true,1,0.04,false); if (lift.Output()!=0) return false;
+  lift.Update(true,true,180,false,false,1,0.06,false); if (lift.Output()!=0) return false;
+  lift.Update(true,true,-1,false,true,1,0.08,false);
+  lift.Update(true,true,180,false,true,1,0.10,false); return lift.Output()==0;
+}
+static_assert(UnknownLiftDirectionStopsAtEitherEnd(),"Unverified motor polarity must never allow movement against either limit");
+constexpr bool LiftJogAndEncoderProgressLimits() {
+  TeleopLiftController lift;
+  lift.Update(true,true,-1,false,false,0,0,true);
+  lift.Update(true,true,0,false,false,0,0.1,true);
+  lift.Update(true,true,0,false,false,100,2.5,true); if (lift.Output()==0) return false;
+  lift.Update(true,true,0,false,false,200,3.2,true); if (lift.Output()!=0) return false;
+  lift.Update(true,true,0,false,false,300,3.3,true); if (lift.Output()!=0) return false;
+  lift.Update(true,true,-1,false,false,300,3.4,true);
+  lift.Update(true,true,0,false,false,300,3.5,true); if (lift.Output()==0) return false;
+  lift.Update(true,true,0,false,false,300,4.2,true); return lift.Output()==0;
+}
+static_assert(LiftJogAndEncoderProgressLimits(),"A held jog is bounded; missing lift-encoder progress stops only the lift");
+constexpr bool LiftStrokeIsMeasuredNotAssumed() {
+  TeleopLiftController lift;
+  if (lift.HasStroke() || lift.HasLowerReference() || lift.StrokeCounts()!=-1) return false;
+  lift.Update(false,false,-1,false,true,100,0,true);
+  lift.Update(false,false,-1,false,true,100,0.2,true);
+  if (!lift.HasLowerReference() || lift.FromBottom(250)!=150 || lift.HasStroke()) return false;
+  lift.Update(false,false,-1,true,false,500,0.3,true);
+  lift.Update(false,false,-1,true,false,500,0.5,true);
+  return lift.HasStroke() && lift.StrokeCounts()==400;
+}
+static_assert(LiftStrokeIsMeasuredNotAssumed(),"No assumed full Z travel; endpoints are captured only after a stopped stable switch observation");

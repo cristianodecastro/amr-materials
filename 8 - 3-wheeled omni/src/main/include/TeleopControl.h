@@ -4,6 +4,74 @@
 #include <algorithm>
 #include "RobotConfig.h"
 
+// Independent hold-to-move lift policy; no chassis/IMU dependency and no motor
+// trim. Only Hardware may turn its logical +/- output into Titan M3 duty.
+class TeleopLiftController {
+ public:
+  constexpr void Stop() {
+    output_=0; armed_=blockedUp_=blockedDown_=timedOut_=false;
+    runSince_=progressSince_=-1; status_="Lift stopped";
+  }
+  constexpr void Update(bool allowed,bool controller,int pov,bool upper,bool lower,double count,double now,bool verified) {
+    const bool stopped=output_==0;
+    output_=0;
+    if (!Finite(count) || !Finite(now)) { Stop(); status_="Invalid lift encoder/time"; return; }
+    if (!verified) { haveLower_=haveUpper_=false; lowerStable_=upperStable_=-1; }
+    else if (!upper || !lower) {
+      Observe(lower,stopped,count,now,lowerStable_,lowerRaw_,haveLower_);
+      Observe(upper,stopped,count,now,upperStable_,upperRaw_,haveUpper_);
+    } else lowerStable_=upperStable_=-1;
+    previousObservedCount_=count;
+    if (!allowed || !controller) { Stop(); status_="Disabled/Auto/disconnected: lift stopped"; return; }
+    if (upper && lower) { Stop(); status_="Both lift limits pressed: check switches"; return; }
+    if (pov==-1) {
+      armed_=true; blockedUp_=blockedDown_=timedOut_=false; runSince_=progressSince_=-1;
+      status_=verified?"Ready: D-pad up/down":"Direction unverified: jog only between limits"; return;
+    }
+    if (!armed_) { status_="Release D-pad to arm lift"; return; }
+    const int direction=pov==0?1:(pov==180?-1:0);
+    if (!direction) { runSince_=progressSince_=-1; status_="Lift: use D-pad up/down"; return; }
+    if (timedOut_) { status_="Lift jog stopped: release D-pad before retry"; return; }
+    if (!verified && (upper || lower)) {
+      blockedUp_=blockedDown_=true; status_="Verify motor direction before leaving an active limit"; return;
+    }
+    if (upper && direction>0) blockedUp_=true;
+    if (lower && direction<0) blockedDown_=true;
+    if ((direction>0 && blockedUp_) || (direction<0 && blockedDown_)) {
+      status_=direction>0?"Upper limit: release D-pad or move down":"Lower limit: release D-pad or move up"; return;
+    }
+    if (runSince_<0) { runSince_=progressSince_=now; progressCount_=count; }
+    if (now-runSince_>=lift_config::MAX_HOLD_S) {
+      timedOut_=true; status_="Lift jog time limit: release D-pad"; return;
+    }
+    if (Abs(count-progressCount_)>=lift_config::PROGRESS_COUNTS) { progressSince_=now; progressCount_=count; }
+    if (now-runSince_>=lift_config::STALL_GRACE_S && now-progressSince_>=lift_config::NO_PROGRESS_S) {
+      timedOut_=true; status_="No lift encoder progress: release D-pad and check lift"; return;
+    }
+    output_=direction>0?lift_config::UP_OUTPUT:-lift_config::DOWN_OUTPUT;
+    status_=direction>0?"Lift up (held)":"Lift down (held)";
+  }
+  constexpr double Output() const { return output_; }
+  constexpr bool Armed() const { return armed_; }
+  constexpr const char* Status() const { return status_; }
+  constexpr bool HasLowerReference() const { return haveLower_; }
+  constexpr bool HasStroke() const { return haveLower_ && haveUpper_ && Abs(upperRaw_-lowerRaw_)>0; }
+  constexpr double FromBottom(double raw) const { return haveLower_?Abs(raw-lowerRaw_):-1; }
+  constexpr double StrokeCounts() const { return HasStroke()?Abs(upperRaw_-lowerRaw_):-1; }
+ private:
+  static constexpr double Abs(double x) { return x<0?-x:x; }
+  static constexpr bool Finite(double x) { return x==x && x>-1e15 && x<1e15; }
+  constexpr void Observe(bool pressed,bool stopped,double raw,double now,double& since,double& reference,bool& known) {
+    if (!pressed || !stopped) { since=-1; return; }
+    if (since<0 || raw!=previousObservedCount_) since=now;
+    if (now-since>=lift_config::ENDPOINT_SETTLE_S) { reference=raw; known=true; }
+  }
+  double output_=0,runSince_=-1,progressSince_=-1,progressCount_=0;
+  double lowerRaw_=0,upperRaw_=0,lowerStable_=-1,upperStable_=-1,previousObservedCount_=0;
+  bool armed_=false,blockedUp_=false,blockedDown_=false,timedOut_=false,haveLower_=false,haveUpper_=false;
+  const char* status_="Lift stopped";
+};
+
 namespace motor_output {
 // Titan's CAN command is a whole percentage. Raw capped quantization.
 inline constexpr int TitanPercent(double output,double cap) {
