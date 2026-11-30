@@ -15,6 +15,7 @@
 #include <networktables/NetworkTableEntry.h>
 #include <studica/TitanQuad.h>
 #include <studica/TitanQuadEncoder.h>
+#include <studica/Servo.h>
 #include <studica/Cobra.h>
 
 #include "AHRS.h"
@@ -42,7 +43,9 @@ class Hardware {
   std::string GetDriveStatus() const;
   void StopDrive();
   void StopLift();
-  void SetLiftOutput(double logicalOutput,int upSign,bool directionVerified);
+  void SetLiftOutput(double logicalOutput,bool autonomousCommand);
+  void SetServoAngle(int servo,double degrees,bool enabled);
+  void StopServos();
   double GetLiftEncoderRaw() { return liftEncoder_.GetRaw(); }
   double GetLiftCommand() const { return liftCommand_; }
   bool LiftUpperRaw() { return upperLiftLimit_.Get(); }
@@ -102,6 +105,8 @@ class Hardware {
   frc::DigitalInput upperLiftLimit_{lift_config::UPPER_LIMIT_DIO};
   frc::DigitalInput lowerLiftLimit_{lift_config::LOWER_LIMIT_DIO};
   double liftCommand_=0;
+  studica::Servo manualServo_{servo_config::PWM[0]};
+  studica::Servo triangleServo_{servo_config::PWM[1]};
 
   frc::Ultrasonic frontSonar_{localization_config::SONARS[0].triggerDio,
                             localization_config::SONARS[0].echoDio};
@@ -159,6 +164,9 @@ class RobotSubsystem : public frc2::SubsystemBase {
   void InitializeDashboard(); // called after stale NetworkTables are cleared
   void EnterAutonomous();
   void StopAll();
+  // Explicit endpoint tasks; no height scale or mission sequence is assumed.
+  bool StartAutonomousLift(int direction); // +1 upper, -1 bottom; enabled Auto only
+  void StopAutonomousLift();
 
  private:
   void InitializeMotionDashboard();
@@ -166,7 +174,9 @@ class RobotSubsystem : public frc2::SubsystemBase {
   void InitializeNavigationDashboard();
   void InitializeTapeDashboard();
   void InitializeLiftDashboard();
-  void UpdateTeleopLift(double now);
+  void InitializeServoDashboard();
+  void UpdateLift(double now);
+  void UpdateTeleopServos();
   void UpdateStartingAreaSelection();
   void UpdateGoalSelection();
   void UpdateTeleopDrive(double dt);
@@ -195,11 +205,10 @@ class RobotSubsystem : public frc2::SubsystemBase {
   std::string routineNotice_;
   frc::Joystick driver_{localization_config::DRIVER_JOYSTICK_PORT};
   TeleopDriveController teleopDrive_;
-  TeleopLiftController teleopLift_;
-  frc::SendableChooser<int> liftDirectionChooser_;
-  nt::NetworkTableEntry liftDirectionVerified_;
-  int liftUpSign_=lift_config::DEFAULT_UP_SIGN;
-  bool liftVerified_=false;
+  LiftController lift_;
+  ServoTeleopController servoTeleop_;
+  nt::NetworkTableEntry liftAutoUp_,liftAutoDown_,liftAutoStop_;
+  int autonomousLiftDirection_=0;
   bool driverConnected_=false;
   double driverRawX_=0,driverRawY_=0;
   double driverRightX_=0;

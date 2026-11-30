@@ -10,7 +10,8 @@
 // yaw_stability_config: autonomous zero-motion heading stabilization.
 // position_control_config: shared final XY braking/settling/correction behavior.
 // tape_test_config: tape approach and scan settings.
-// lift_config: M3 Teleop lift, limits, jog limits and unknown Z conversion.
+// lift_config: shared M3 lift powers, limits and unknown Z conversion.
+// servo_config: physical/PWM addressing, button mapping and angle limits.
 
 // On-demand USB still photos; no colour-processing or continuous capture.
 namespace camera_config {
@@ -89,10 +90,18 @@ static constexpr int TITAN_PORT=3,UPPER_LIMIT_DIO=9,LOWER_LIMIT_DIO=8;
 // Confirmed NO switches: pressing closes signal to ground.
 static constexpr bool UPPER_ACTIVE_LEVEL=false,LOWER_ACTIVE_LEVEL=false;
 static constexpr double UP_OUTPUT=0.20,DOWN_OUTPUT=0.15;
-static constexpr double MAX_HOLD_S=3.0,STALL_GRACE_S=0.30,NO_PROGRESS_S=0.60,PROGRESS_COUNTS=1;
 static constexpr double ENDPOINT_SETTLE_S=0.10;
 static constexpr double MM_PER_ENCODER_COUNT=0; // unknown: enter after mechanism calibration
-static constexpr int DEFAULT_UP_SIGN=1; // provisional; confirm physical direction on Lift tab
+// Confirmed on robot: positive M3 output raises; raw encoder counts increase.
+}
+
+namespace servo_config {
+// Order: manual L1/R1, Triangle toggle. Physical FlexDIO != WPI PWM address.
+static constexpr int FLEX_DIO[2]={11,10},PWM[2]={21,20};
+static constexpr int TRIANGLE_BUTTON=4,L1_BUTTON=5,R1_BUTTON=6;
+static constexpr double HOME_DEG=0,TRIANGLE_DEG=180,STEP_DEG=15;
+// Installed Studica positional servo API: 0..300 degrees, 500..2500 us.
+static constexpr double MIN_DEG=0,MAX_DEG=300;
 }
 
 namespace wheel_drive_config {

@@ -12,6 +12,14 @@
 namespace {
 constexpr bool PortsValid() {
   if (lift_config::TITAN_PORT<0 || lift_config::TITAN_PORT>3 || lift_config::UPPER_LIMIT_DIO==lift_config::LOWER_LIMIT_DIO) return false;
+  for (int i=0;i<2;++i) {
+    const int dio=servo_config::FLEX_DIO[i];
+    if (dio<0 || dio>11 || servo_config::PWM[i]!=dio+10 ||
+        dio==lift_config::UPPER_LIMIT_DIO || dio==lift_config::LOWER_LIMIT_DIO) return false;
+    for (const auto& sonar:localization_config::SONARS)
+      if (dio==sonar.triggerDio || dio==sonar.echoDio) return false;
+  }
+  if (servo_config::PWM[0]==servo_config::PWM[1]) return false;
   for (int i=0;i<3;++i) {
     if ((localization_config::WHEEL_MOTOR_SIGN[i]!=1 && localization_config::WHEEL_MOTOR_SIGN[i]!=-1) ||
         (localization_config::WHEEL_ENCODER_SIGN[i]!=1 && localization_config::WHEEL_ENCODER_SIGN[i]!=-1)) return false;
@@ -22,7 +30,7 @@ constexpr bool PortsValid() {
   }
   return true;
 }
-static_assert(PortsValid(),"Drive ports must be distinct; motor and encoder signs must be +1 or -1");
+static_assert(PortsValid(),"Distinct drive/lift ports, valid polarities and nonconflicting FlexDIO servo/limit/sonar pins required");
 }
 
 bool Hardware::TeleopMotorMotionAllowed() {
@@ -50,23 +58,39 @@ Hardware::Hardware() {
   ResetDriveEncoders();
   StopDrive();
   StopLift();
+  StopServos();
 }
 
 void Hardware::StopLift() { liftMotor_.Set(0); liftCommand_=0; }
-void Hardware::SetLiftOutput(double logicalOutput,int upSign,bool directionVerified) {
-  if (!TeleopMotorMotionAllowed() || !std::isfinite(logicalOutput) || (upSign!=1 && upSign!=-1)) {
+void Hardware::SetLiftOutput(double logicalOutput,bool autonomousCommand) {
+  const bool autonomousAllowed=frc::DriverStation::GetInstance().IsDSAttached() &&
+      frc::RobotState::IsEnabled() && frc::RobotState::IsAutonomous() && !frc::RobotState::IsTest();
+  const bool allowed=autonomousCommand?autonomousAllowed:TeleopMotorMotionAllowed();
+  if (!allowed || !std::isfinite(logicalOutput)) {
     StopLift(); return;
   }
   const bool upper=LiftUpperPressed(),lower=LiftLowerPressed();
-  if ((upper && lower) || (!directionVerified && (upper || lower)) ||
-      (logicalOutput>0 && upper) || (logicalOutput<0 && lower)) {
+  const int direction=logicalOutput>0?1:(logicalOutput<0?-1:0);
+  if (LiftController::LimitOutput(direction,upper,lower)==0) {
     StopLift(); return;
   }
   const double cap=logicalOutput>0?lift_config::UP_OUTPUT:lift_config::DOWN_OUTPUT;
-  const int percent=motor_output::TitanPercent(logicalOutput*upSign,cap);
+  const int percent=motor_output::TitanPercent(logicalOutput,cap);
   liftCommand_=percent/100.0;
   liftMotor_.Set(motor_output::TitanSetArgument(percent));
 }
+
+void Hardware::SetServoAngle(int servo,double degrees,bool enabled) {
+  if (servo<0 || servo>=2) return;
+  auto& output=servo==0?manualServo_:triangleServo_;
+  if (!enabled || !TeleopMotorMotionAllowed() || !std::isfinite(degrees) ||
+      degrees<servo_config::MIN_DEG || degrees>servo_config::MAX_DEG) {
+    output.SetOffline(); return;
+  }
+  // Use Studica's 300-degree scale; frc::Servo uses a different angle range.
+  output.SetAngle(degrees);
+}
+void Hardware::StopServos() { manualServo_.SetOffline(); triangleServo_.SetOffline(); }
 
 void Hardware::ResetDriveEncoders() {
   frontLeftEncoder_.Reset();

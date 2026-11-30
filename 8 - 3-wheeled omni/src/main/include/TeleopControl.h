@@ -4,74 +4,92 @@
 #include <algorithm>
 #include "RobotConfig.h"
 
-// Independent hold-to-move lift policy; no chassis/IMU dependency and no motor
-// trim. Only Hardware may turn its logical +/- output into Titan M3 duty.
-class TeleopLiftController {
+// Shared Teleop/Autonomous lift policy. Positive output and increasing counts
+// mean UP. End switches stop only M3, never the omni drive.
+class LiftController {
  public:
   constexpr void Stop() {
-    output_=0; armed_=blockedUp_=blockedDown_=timedOut_=false;
-    runSince_=progressSince_=-1; status_="Lift stopped";
+    output_=0; blockedUp_=blockedDown_=false; status_="Lift stopped";
   }
-  constexpr void Update(bool allowed,bool controller,int pov,bool upper,bool lower,double count,double now,bool verified) {
+  static constexpr double LimitOutput(int direction,bool upper,bool lower) {
+    if ((upper && lower) || (direction>0 && upper) || (direction<0 && lower)) return 0;
+    return direction>0?lift_config::UP_OUTPUT:(direction<0?-lift_config::DOWN_OUTPUT:0);
+  }
+  constexpr void Update(bool allowed,int direction,bool upper,bool lower,double count,double now) {
     const bool stopped=output_==0;
     output_=0;
-    if (!Finite(count) || !Finite(now)) { Stop(); status_="Invalid lift encoder/time"; return; }
-    if (!verified) { haveLower_=haveUpper_=false; lowerStable_=upperStable_=-1; }
-    else if (!upper || !lower) {
+    if (Finite(count) && Finite(now) && !(upper && lower)) {
       Observe(lower,stopped,count,now,lowerStable_,lowerRaw_,haveLower_);
       Observe(upper,stopped,count,now,upperStable_,upperRaw_,haveUpper_);
+      previousObservedCount_=count;
     } else lowerStable_=upperStable_=-1;
-    previousObservedCount_=count;
-    if (!allowed || !controller) { Stop(); status_="Disabled/Auto/disconnected: lift stopped"; return; }
-    if (upper && lower) { Stop(); status_="Both lift limits pressed: check switches"; return; }
-    if (pov==-1) {
-      armed_=true; blockedUp_=blockedDown_=timedOut_=false; runSince_=progressSince_=-1;
-      status_=verified?"Ready: D-pad up/down":"Direction unverified: jog only between limits"; return;
-    }
-    if (!armed_) { status_="Release D-pad to arm lift"; return; }
-    const int direction=pov==0?1:(pov==180?-1:0);
-    if (!direction) { runSince_=progressSince_=-1; status_="Lift: use D-pad up/down"; return; }
-    if (timedOut_) { status_="Lift jog stopped: release D-pad before retry"; return; }
-    if (!verified && (upper || lower)) {
-      blockedUp_=blockedDown_=true; status_="Verify motor direction before leaving an active limit"; return;
-    }
-    if (upper && direction>0) blockedUp_=true;
-    if (lower && direction<0) blockedDown_=true;
+    if (!allowed) { Stop(); status_="Disabled/disconnected: lift stopped"; return; }
+    if (upper && lower) { Stop(); status_="Both lift limits pressed: lift stopped"; return; }
+    if (!direction) { Stop(); return; }
+    // Endpoint contact cannot restart the same held command if the switch bounces.
+    // Release the command or request retreat to clear this directional latch.
+    if (direction>0) { blockedDown_=false; if (upper) blockedUp_=true; }
+    else { blockedUp_=false; if (lower) blockedDown_=true; }
     if ((direction>0 && blockedUp_) || (direction<0 && blockedDown_)) {
-      status_=direction>0?"Upper limit: release D-pad or move down":"Lower limit: release D-pad or move up"; return;
+      status_=direction>0?"Upper limit reached":"Bottom limit reached"; return;
     }
-    if (runSince_<0) { runSince_=progressSince_=now; progressCount_=count; }
-    if (now-runSince_>=lift_config::MAX_HOLD_S) {
-      timedOut_=true; status_="Lift jog time limit: release D-pad"; return;
-    }
-    if (Abs(count-progressCount_)>=lift_config::PROGRESS_COUNTS) { progressSince_=now; progressCount_=count; }
-    if (now-runSince_>=lift_config::STALL_GRACE_S && now-progressSince_>=lift_config::NO_PROGRESS_S) {
-      timedOut_=true; status_="No lift encoder progress: release D-pad and check lift"; return;
-    }
-    output_=direction>0?lift_config::UP_OUTPUT:-lift_config::DOWN_OUTPUT;
-    status_=direction>0?"Lift up (held)":"Lift down (held)";
+    output_=LimitOutput(direction,upper,lower);
+    status_=direction>0?"Lift moving up":"Lift moving down";
   }
   constexpr double Output() const { return output_; }
-  constexpr bool Armed() const { return armed_; }
   constexpr const char* Status() const { return status_; }
   constexpr bool HasLowerReference() const { return haveLower_; }
-  constexpr bool HasStroke() const { return haveLower_ && haveUpper_ && Abs(upperRaw_-lowerRaw_)>0; }
-  constexpr double FromBottom(double raw) const { return haveLower_?Abs(raw-lowerRaw_):-1; }
-  constexpr double StrokeCounts() const { return HasStroke()?Abs(upperRaw_-lowerRaw_):-1; }
+  constexpr bool HasStroke() const { return haveLower_ && haveUpper_ && upperRaw_>lowerRaw_; }
+  constexpr double FromBottom(double raw) const { return haveLower_?raw-lowerRaw_:-1; }
+  constexpr double StrokeCounts() const { return HasStroke()?upperRaw_-lowerRaw_:-1; }
  private:
-  static constexpr double Abs(double x) { return x<0?-x:x; }
   static constexpr bool Finite(double x) { return x==x && x>-1e15 && x<1e15; }
   constexpr void Observe(bool pressed,bool stopped,double raw,double now,double& since,double& reference,bool& known) {
     if (!pressed || !stopped) { since=-1; return; }
     if (since<0 || raw!=previousObservedCount_) since=now;
     if (now-since>=lift_config::ENDPOINT_SETTLE_S) { reference=raw; known=true; }
   }
-  double output_=0,runSince_=-1,progressSince_=-1,progressCount_=0;
+  double output_=0;
   double lowerRaw_=0,upperRaw_=0,lowerStable_=-1,upperStable_=-1,previousObservedCount_=0;
-  bool armed_=false,blockedUp_=false,blockedDown_=false,timedOut_=false,haveLower_=false,haveUpper_=false;
+  bool blockedUp_=false,blockedDown_=false,haveLower_=false,haveUpper_=false;
   const char* status_="Lift stopped";
 };
 
+// Keep each button's press independent. Held buttons produce one action, not
+// a repeating step. Release after enable/reconnect before accepting a press.
+class ServoTeleopController {
+ public:
+  constexpr void Update(bool allowed,bool present,bool triangle,bool l1,bool r1) {
+    enabled_=allowed && present;
+    if (!enabled_) { Disarm(); return; }
+    if (!triangle) triangleArmed_=true;
+    if (!l1) l1Armed_=true;
+    if (!r1) r1Armed_=true;
+    if (triangleArmed_ && triangle && !previousTriangle_) {
+      triangleActive_=!triangleActive_;
+      targets_[1]=triangleActive_?servo_config::TRIANGLE_DEG:servo_config::HOME_DEG;
+      commanded_[1]=true;
+    }
+    const int steps=(l1Armed_ && l1 && !previousL1_?1:0)-(r1Armed_ && r1 && !previousR1_?1:0);
+    if (steps) {
+      targets_[0]+=steps*servo_config::STEP_DEG;
+      if (targets_[0]<servo_config::MIN_DEG) targets_[0]=servo_config::MIN_DEG;
+      if (targets_[0]>servo_config::MAX_DEG) targets_[0]=servo_config::MAX_DEG;
+      commanded_[0]=true;
+    }
+    previousTriangle_=triangle; previousL1_=l1; previousR1_=r1;
+  }
+  constexpr void Disarm() {
+    enabled_=triangleArmed_=l1Armed_=r1Armed_=false;
+    previousTriangle_=previousL1_=previousR1_=false;
+  }
+  constexpr bool OutputEnabled(int i) const { return enabled_ && i>=0 && i<2 && commanded_[i]; }
+  constexpr double TargetDegrees(int i) const { return i>=0 && i<2?targets_[i]:servo_config::HOME_DEG; }
+ private:
+  bool enabled_=false,triangleActive_=false,triangleArmed_=false,l1Armed_=false,r1Armed_=false;
+  bool previousTriangle_=false,previousL1_=false,previousR1_=false,commanded_[2]={false,false};
+  double targets_[2]={servo_config::HOME_DEG,servo_config::HOME_DEG};
+};
 namespace motor_output {
 // Titan's CAN command is a whole percentage. Raw capped quantization.
 inline constexpr int TitanPercent(double output,double cap) {

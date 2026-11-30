@@ -12,7 +12,7 @@ Top view, with robot-forward toward the TOP of the supplied wheel diagram:
 | M1 | Rear / picture bottom | 180 degrees |
 | M2 | Front-right / picture upper-right | 300 degrees |
 
-M3 is the Z lift, with its own Titan encoder and upper/lower FlexDIO switches. Its Teleop D-pad controls and diagnostics are on the Lift tab. No servo objects or controls are instantiated.
+M3 is the Z lift, with its own Titan encoder and upper/lower FlexDIO switches. Its Teleop D-pad controls, explicit Autonomous endpoint tasks and diagnostics are on the Lift tab. The two restored Studica servos have a separate Servos tab.
 
 Body coordinates are +X forward, +Y left; positive rotation is counterclockwise. The picture instead draws +Y toward the robot front. Picture angles 150/270/30 degrees therefore become body angles 60/180/300 degrees. Arena coordinates remain +X east and +Y north. Heading zero is NORTH (+Y), +90 degrees is west, -90 degrees is east, and +/-180 degrees is south. Tape tests start north; Navigation accepts a supplied starting heading. Arena yaw is converted to Cartesian angles only for trigonometry; raw gyro yaw remains a reset-relative reference.
 
@@ -39,8 +39,8 @@ There are no individual motor trims, early-wheel holds or extra wheel-output ram
 ## Active controls and dashboard
 
 - Enable Teleoperated mode in Studica Control Station and center both sticks to arm. Left stick translates, including diagonals; right stick left/right rotates CCW/CW. There is no gyro steering in Teleop.
-- Disabled, disconnected, and Test modes cannot drive the motors. The lift additionally stays stopped throughout Autonomous.
-- Lift tab: D-pad lift status, limit states/raw levels, M3 counts/PWM, Disabled-only direction configuration, and measured endpoint span. See the first-test procedure below.
+- Disabled, disconnected, and Test modes cannot drive the motors. Autonomous lift motion requires an explicit endpoint request; enabling the mode or starting XY navigation alone never requests lift motion.
+- Lift tab: lift status, upper/bottom limits, M3 counts/PWM, Autonomous endpoint buttons, and measured endpoint span. Servos tab: commanded angles and PWM enabled states for Triangle and L1/R1. See the test procedure below.
 - Motion tab: drive diagnostics only: status/revision, enabled/controller/IMU/odometry state, pose, raw gyro/stored heading offset, and one aligned encoder/speed/PWM row per motor. No task-start controls.
 - Navigation tab: starting area, wall X/Y, start heading, Initialize, saved destination, goal pose, Go/Stop, current pose, remaining distance, and guides/override. All pose setup and goal controls live here once.
 - Tape test tab: left/right approaches and Stop, tape-task status, pose, CH0..CH3 voltages, scan distance, CH1-CH2 difference, and the two corner-reference readings.
@@ -51,7 +51,7 @@ There are no individual motor trims, early-wheel holds or extra wheel-output ram
 
 Sonars use FlexDIO 2/3 front and 0/1 rear (even trigger, odd echo). IR sensors use VMX Analog In 0 left and 1 right. The requested IR x2 conversion and 60 mm left/right center offsets are retained. Front sonar offset is 171.6 mm; rear sonar offset is 173 mm. Cobra analog J1 remains on VMX I2C; fixed supplied white/black references are authoritative, CH0 leftmost to CH3 rightmost.
 
-Basic teleoperated driving and on-demand photo capture are retained. The inactive project-7 arena mission/planner, simple tasks, colour classification/calibration, Cobra recapture/file persistence, and obsolete lift/servo code are removed. The M3 Teleop lift is reintroduced independently as described below. Build and vendor configuration remain unchanged.
+Basic teleoperated driving and on-demand photo capture are retained. The inactive project-7 arena mission/planner, simple tasks, colour classification/calibration, Cobra recapture/file persistence, and obsolete lift/servo code are removed. The M3 lift and basic Teleop servo controls are reintroduced independently as described below. Build and vendor configuration remain unchanged.
 
 ## Sensor-supported navigation (P8-r41 MVP)
 
@@ -214,33 +214,44 @@ Any motor output, encoder movement, acceleration, large yaw step, invalid sample
 This is an explicit stationary-heading observation, not proof that the IMU has been calibrated. It assumes the robot is resting on the court with working encoders. If lifted/carried or the encoders are disconnected, a very slow physical rotation may be indistinguishable from drift; disable stabilization for those conditions. Real manual rolling rotation is detected through the wheel counts, subject to encoder resolution. Drift during active motion still requires proper sensor calibration or an independent heading reference.
 
 Motion's three yaw values are raw / arena reference / stationary correction; the controlled angle is raw minus correction plus reference. Sensing's Gyro status adds 'stationary correction' when this observation is active. There is no extra dashboard tab or task gate. No simulations are executed; physical smoothness and the 40 deg/s breakaway setting require evaluation on the installed robot.
-## Z lift commissioning (P8-r41)
+## Lift and servo controls (P8-r42)
 
-| Component | Connection | Code |
+| Component | Physical connection | Software address/control |
 | --- | --- | --- |
-| Lift motor | Titan M3 | A fourth TitanQuad object on the existing CAN ID 42 |
-| Lift encoder | Titan encoder port 3, associated with M3 | TitanQuadEncoder, raw counts; no wheel-distance conversion |
-| Upper switch | VMX FlexDIO 9 signal and GND | DigitalInput(9), pressed = LOW |
-| Bottom switch | VMX FlexDIO 8 signal and GND | DigitalInput(8), pressed = LOW |
+| Lift motor and encoder | Titan M3 and encoder port 3 | Positive duty raises, raw counts increase |
+| Upper switch, NO to GND | VMX FlexDIO 9 | DigitalInput(9), pressed = LOW |
+| Bottom switch, NO to GND | VMX FlexDIO 8 | DigitalInput(8), pressed = LOW |
+| 180-degree servo | VMX FlexDIO 10 | Studica Servo **PWM 20**, Triangle (button 4) toggles 0/180 degrees |
+| Manual servo | VMX FlexDIO 11 | Studica Servo **PWM 21**, L1 (button 5) +15 degrees, R1 (button 6) -15 degrees |
 
-The user confirmed NO switches that close signal to ground when pressed. These inputs are not used for PWM or VMX quadrature encoders. Sonars remain on 0/1 and 2/3; M0/M1/M2 remain the omni wheels. Build/vendor files and project 7 are unchanged. WPI addressing reference: [Studica channel addressing](https://docs.wsr.studica.com/en/latest/docs/VMX/wpi-channel-addressing.html).
+Physical FlexDIO numbering and WPI PWM numbering differ. The last two FlexDIO header signals are PWM 20 and 21; PWM(10) and PWM(11) address different pins. Upper/bottom switches remain digital inputs on 9/8; sonars remain 0/1 and 2/3. The IRs use the separate Analog Input 0/1 header, so they do not share these servo pins. Mapping: [Studica WPI channel addressing](https://docs.wsr.studica.com/en/latest/docs/VMX/wpi-channel-addressing.html), [official PWM header diagram](https://raw.githubusercontent.com/studica/studica-docs-worldskills/master/source/docs/VMX/images/FlexDIO_HCDIO_And_AnalogIn_Headers_Trimmed_WPIChannels_PWM.jpg).
 
-### First Teleop test
+### Teleoperated operation
 
-1. Deploy this project, keep Control Station Disabled, and open **Lift**. Press each switch by hand: Upper pressed (9) or Bottom pressed (8) must turn true while its raw input turns false. Released inputs should show pressed=false and raw=true. Complete this input test before running M3.
-2. Since motor direction is unknown, start with the lift supported between the two limits, both released. Leave **Direction verified** off. The provisional mapping is positive M3 output = Up. Select and enable Teleop (`e`), release the D-pad to arm, then briefly tap **D-pad Up** and release. Observe physical motion and changing **M3 encoder counts**. Left/right stick drive controls remain available independently.
-3. Disable. Set **Positive M3 goes** to Up if that brief positive-output test raised the lift, or Down if it lowered it. Wait for Active up sign to match (+1 / -1), then enable **Direction verified**. These settings apply only while Disabled; verification resets after changing direction and on program restart.
-4. Enable Teleop, release the D-pad, then test Up and Down with short holds. Up uses 20% duty; Down uses 15%. Release immediately stops the command. Before direction is verified, either active limit blocks BOTH directions; afterward each switch blocks only travel toward its end and permits retreat. An unverified lift already at a limit must first be repositioned between limits for the direction test; there is no limit-override button.
-5. Approach each end gently and confirm the corresponding switch stops the motor. Stop and Disable also command M3=0. Both switches pressed simultaneously stop the lift. Driving and lifting may run together; a drive-stick command never requests lift motion.
+Enable Teleop in Control Station. D-pad Up commands M3 at +20%; D-pad Down commands -15%; release stops M3. Motor direction is confirmed and fixed: no direction-verification checkbox, polarity chooser, neutral-arming wait, three-second jog cutoff or encoder-progress hold remains. Chassis sticks and lift can operate together, independently of drive/IMU arming. No automatic height-holding torque is applied.
 
-A jog is limited to 3 seconds per held command, then the D-pad must be released to retry. Missing encoder progress for 0.6 seconds stops the lift; inspect the mechanism/encoder before retrying. At a limit, switch chatter cannot restart the same held direction; release the D-pad or move away. These are lift-only restrictions: they do not stop the omni drive. Mechanical load holding is not implemented; zero output is not a calibrated height-hold command.
+The upper switch stops upward M3 output; the bottom switch stops downward M3 output. Movement away from an active limit remains available. Both switches pressed stop M3 in both directions. Each endpoint check is repeated in the hardware output method in both Teleop and Autonomous, so an actuator request cannot bypass a limit. Contact latches the current held direction until release or retreat, preventing switch bounce from restarting travel into the endpoint. These lift endpoint events stop **M3**, not the XY wheels. Disabled, Test or Control Station disconnection stops M3 as well.
 
-### Measure the unknown stroke
+Triangle toggles the servo on FlexDIO 10 between commanded 0 and 180 degrees. L1 and R1 independently increment/decrement FlexDIO 11 by 15 degrees on each press. Repeating one button is supported; holding does not auto-repeat; simultaneous new L1/R1 presses cancel each other. X and Circle have no servo actions. Manual commands are clamped to the previously used Studica servo API range 0..300 degrees, configured in `servo_config`; reduce that range if the installed linkage requires it. These are commanded angles, not measured servo feedback.
 
-No full stroke or encoder-to-mm scale is assumed. The Lift tab initially shows unknown stroke (-1 counts). Once direction is verified, the controller records each end's encoder value when that switch is pressed, the lift output is zero, and counts are stable for 0.10 seconds. Visiting the bottom provides the software **Bottom zero** and **From bottom counts**. Visiting both ends provides **Stroke counts**, the absolute difference between endpoint counts. No Titan encoder reset is performed, and the drive encoder baselines are never touched.
+Servos accept controls only during enabled Teleop with an attached controller. Release each button after enable/reconnect before its next press can act. No initial homing command is sent until that servo receives its first accepted control action. The last commanded angles/toggle state remain in RAM across mode changes. Disabled/Test/Autonomous/controller disconnection sets the servo signals offline; enabled Teleop resumes the last commanded target after a servo has been used. This is PWM control, not a switch that removes servo supply power. The existing Studica Servo class is used, retaining its 0..300-degree / 500..2500-us mapping rather than applying frc::Servo's different angle scale.
 
-To reach a distant endpoint, use multiple held jogs, releasing the D-pad between the 3-second intervals. Do not press switches manually while collecting physical endpoint measurements; actual end visits overwrite the corresponding saved endpoint. The range is measured in RAM and is not retained through program restart.
+### Autonomous lift foundation
 
-Measure the actual vertical travel in mm between those endpoints. Then configure `lift_config::MM_PER_ENCODER_COUNT = physical_stroke_mm / measured_stroke_counts`. This placeholder defaults to 0; **Stroke mm** remains uncalibrated until the scale is supplied. No inferred wheel radius, leadscrew pitch, or gear ratio is used to fabricate a Z height. Motor powers, timeout/progress thresholds, ports, active levels and the conversion placeholder are together in `RobotConfig.h::lift_config`.
+On the **Lift** tab, with Autonomous enabled, press **To upper limit** or **To bottom limit**. The request runs M3 continuously at the same bounded power until the corresponding switch is hit; completion cancels the request, so switch bounce cannot restart it. **Stop lift** cancels the task. A new opposite endpoint request can also replace the current task. Conflicting simultaneous Up/Down requests cancel lift motion. All three dashboard controls are consumed immediately and do not queue work while Disabled or in Teleop.
 
-Validation consists of Debug/Release builds and compile-time controller checks for enable/neutral arming, both directional limits, retreat, unverified polarity, jog timeout, missing encoder progress and endpoint measurement. No motion simulations, deployment or remotely enabled motor tests are performed by the coding agent.
+Future routines can call `RobotSubsystem::StartAutonomousLift(+1)` for the upper endpoint, `StartAutonomousLift(-1)` for the bottom, and `StopAutonomousLift()`. The start method rejects requests outside an attached, enabled Autonomous session. No automatic lift sequence is attached to navigation or tape tests; no arbitrary height command is invented before the mechanism scale is known. Mode transitions, StopAll and loss of Control Station cancel the lift request. Servo Autonomous sequencing is not implemented in this change.
+
+### Stroke measurement and physical checks
+
+The full lift stroke and encoder-to-mm scale remain unknown. At each endpoint, the software records raw counts only after the switch is pressed, output is zero, and counts stay stable for 0.10 seconds. The bottom establishes **Bottom zero** and signed **From bottom counts**. Visiting both physical endpoints establishes **Stroke counts** = upper counts - bottom counts; a reversed/nonpositive span is not accepted as a measured stroke. Endpoint observations happen in either mode and while Disabled. They remain in RAM; there is no Titan encoder reset and no change to drive encoder baselines.
+
+After measuring physical vertical travel, set `lift_config::MM_PER_ENCODER_COUNT = physical_stroke_mm / measured_stroke_counts`. It defaults to 0 and the dashboard shows an uncalibrated mm scale until supplied. Lift powers, switch ports/active levels, endpoint observation settling, servo ports/buttons/range and the unknown Z conversion are in `RobotConfig.h`.
+
+1. Deploy project 8, keep Disabled, and open Lift. Verify Upper pressed (9) and Bottom pressed (8) respond correctly by hand before moving M3.
+2. Enable Teleop; make short D-pad Up/Down commands. Verify +20% raises/increments and -15% lowers/decrements. Release must show PWM=0. Try lifting while driving to confirm independence.
+3. Approach each actual endpoint and verify its switch stops M3. Verify the opposite direction can leave that endpoint. Do not manually press switches while collecting endpoint stroke measurements.
+4. In Servos, release all controls, then press/release Triangle twice to check 0/180 toggling on physical FlexDIO 10. Repeat L1 independently, then R1 independently, on FlexDIO 11; each accepted press changes the target by 15 degrees. Watch linkage clearance during the initial tests.
+5. Only after checking physical endpoint stops, enable Autonomous and exercise the Lift endpoint buttons and Stop lift. Verify entering Autonomous alone leaves M3 at zero and Disable cancels a running task.
+
+Validation uses Debug/Release builds and compile-time policy checks for continuous lift operation, both directional limits, retreat, endpoint bounce, signed endpoint measurement, servo mapping, independent button edges and mode gates. No motion simulation or hardware test is run by the coding agent. Project 7 and build/vendor configuration remain unchanged.
