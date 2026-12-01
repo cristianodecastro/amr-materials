@@ -39,9 +39,10 @@ class LiftController {
   constexpr double Output() const { return output_; }
   constexpr const char* Status() const { return status_; }
   constexpr bool HasLowerReference() const { return haveLower_; }
-  constexpr bool HasStroke() const { return haveLower_ && haveUpper_ && upperRaw_>lowerRaw_; }
+  constexpr bool HasStroke() const { return calibratedStroke_>0 || (haveLower_ && haveUpper_ && upperRaw_>lowerRaw_); }
   constexpr double FromBottom(double raw) const { return haveLower_?raw-lowerRaw_:-1; }
-  constexpr double StrokeCounts() const { return HasStroke()?upperRaw_-lowerRaw_:-1; }
+  constexpr double StrokeCounts() const { return calibratedStroke_>0?calibratedStroke_:(HasStroke()?upperRaw_-lowerRaw_:-1); }
+  constexpr void SetCalibratedStroke(double counts) { if (Finite(counts) && counts>0) calibratedStroke_=counts; }
  private:
   static constexpr bool Finite(double x) { return x==x && x>-1e15 && x<1e15; }
   constexpr void Observe(bool pressed,bool stopped,double raw,double now,double& since,double& reference,bool& known) {
@@ -49,10 +50,96 @@ class LiftController {
     if (since<0 || raw!=previousObservedCount_) since=now;
     if (now-since>=lift_config::ENDPOINT_SETTLE_S) { reference=raw; known=true; }
   }
-  double output_=0;
+  double output_=0,calibratedStroke_=-1;
   double lowerRaw_=0,upperRaw_=0,lowerStable_=-1,upperStable_=-1,previousObservedCount_=0;
   bool blockedUp_=false,blockedDown_=false,haveLower_=false,haveUpper_=false;
   const char* status_="Lift stopped";
+};
+
+// Nonblocking full-stroke calibration. Bottom is the repeatable starting end;
+// the initial seek is not a measurement. Every complete up/down leg is counted.
+class LiftStrokeCalibration {
+ public:
+  enum class State { Idle,SeekBottom,BottomSettle,Up,TopSettle,Down,Done,Stopped };
+  constexpr bool Start(double now) {
+    if (Running() || !Finite(now)) return false;
+    for (int i=0;i<lift_config::CALIBRATION_PASSES_PER_DIRECTION;++i) up_[i]=down_[i]=0;
+    upCount_=downCount_=0; baseline_=0; initialBottom_=true;
+    Enter(State::SeekBottom,now); status_="Calibration: seeking bottom (not counted)";
+    return true;
+  }
+  constexpr void Abort() {
+    if (Running()) { state_=State::Stopped; status_="Calibration cancelled; six-pass average not applied"; }
+  }
+  constexpr void Update(bool allowed,bool upper,bool lower,double raw,double now) {
+    if (!Running()) return;
+    if (!allowed) { Abort(); return; }
+    if (!Finite(raw) || !Finite(now)) { Fail("Calibration stopped: invalid encoder/time"); return; }
+    if (upper && lower) { Fail("Calibration stopped: both lift limits pressed"); return; }
+    const bool settling=state_==State::BottomSettle || state_==State::TopSettle;
+    const double timeout=settling?lift_config::CALIBRATION_SETTLE_TIMEOUT_S:lift_config::CALIBRATION_TRAVEL_TIMEOUT_S;
+    if (now<stateSince_ || now-stateSince_>=timeout) {
+      Fail(settling?"Calibration stopped: endpoint did not settle":"Calibration stopped: limit not reached within travel timeout"); return;
+    }
+    if (state_==State::SeekBottom && lower) {
+      Enter(State::BottomSettle,now); status_="Calibration: bottom reached, waiting for stopped encoder";
+    } else if (state_==State::Up && upper) {
+      Enter(State::TopSettle,now); status_="Calibration: upper reached, waiting for stopped encoder";
+    } else if (state_==State::Down && lower) {
+      Enter(State::BottomSettle,now); status_="Calibration: bottom reached, waiting for stopped encoder";
+    } else if (settling) {
+      const bool pressed=state_==State::TopSettle?upper:lower;
+      if (!pressed) stableSince_=-1;
+      else {
+        if (stableSince_<0 || raw!=previousRaw_) stableSince_=now;
+        if (now-stableSince_>=lift_config::ENDPOINT_SETTLE_S) {
+          if (state_==State::TopSettle) {
+            const double span=raw-baseline_;
+            if (span<=0) { Fail("Calibration stopped: upward encoder delta must be positive"); return; }
+            up_[upCount_++]=span; baseline_=raw;
+            Enter(State::Down,now); status_="Calibration: measuring downward pass";
+          } else {
+            if (!initialBottom_) {
+              const double span=baseline_-raw;
+              if (span<=0) { Fail("Calibration stopped: downward encoder delta must be positive"); return; }
+              down_[downCount_++]=span;
+            }
+            initialBottom_=false; baseline_=raw;
+            if (downCount_==lift_config::CALIBRATION_PASSES_PER_DIRECTION) {
+              state_=State::Done; status_="Calibration complete: mean of three up and three down passes";
+            } else { Enter(State::Up,now); status_="Calibration: measuring upward pass"; }
+          }
+        }
+      }
+    }
+    previousRaw_=raw;
+  }
+  constexpr bool Running() const { return state_==State::SeekBottom || state_==State::BottomSettle ||
+      state_==State::Up || state_==State::TopSettle || state_==State::Down; }
+  constexpr bool Complete() const { return state_==State::Done; }
+  constexpr int Direction() const { return state_==State::Up?1:((state_==State::Down || state_==State::SeekBottom)?-1:0); }
+  constexpr int UpCount() const { return upCount_; }
+  constexpr int DownCount() const { return downCount_; }
+  constexpr double UpSample(int i) const { return i>=0 && i<upCount_?up_[i]:-1; }
+  constexpr double DownSample(int i) const { return i>=0 && i<downCount_?down_[i]:-1; }
+  constexpr double UpMean() const { return Mean(up_,upCount_); }
+  constexpr double DownMean() const { return Mean(down_,downCount_); }
+  constexpr double MeanCounts() const { return Complete()?(UpMean()+DownMean())/2:-1; }
+  constexpr const char* Status() const { return status_; }
+ private:
+  static constexpr bool Finite(double x) { return x==x && x>-1e15 && x<1e15; }
+  static constexpr double Mean(const double* values,int count) {
+    if (!count) return -1;
+    double sum=0; for (int i=0;i<count;++i) sum+=values[i]; return sum/count;
+  }
+  constexpr void Enter(State state,double now) { state_=state; stateSince_=now; stableSince_=-1; }
+  constexpr void Fail(const char* status) { state_=State::Stopped; status_=status; }
+  State state_=State::Idle;
+  double up_[lift_config::CALIBRATION_PASSES_PER_DIRECTION]={},down_[lift_config::CALIBRATION_PASSES_PER_DIRECTION]={};
+  int upCount_=0,downCount_=0;
+  double baseline_=0,previousRaw_=0,stateSince_=0,stableSince_=-1;
+  bool initialBottom_=true;
+  const char* status_="Calibration not started";
 };
 
 // Keep each button's press independent. Held buttons produce one action, not

@@ -143,6 +143,31 @@ constexpr bool LiftStrokeIsMeasuredNotAssumed() {
   return lift.HasStroke() && lift.StrokeCounts()==400;
 }
 static_assert(LiftStrokeIsMeasuredNotAssumed(),"Confirmed upward-positive encoder; no assumed stroke or wheel-to-height conversion");
+constexpr bool LiftCalibrationEndpointAndCancelContract() {
+  LiftStrokeCalibration c;
+  if (c.Complete() || c.MeanCounts()!=-1 || !c.Start(0) || c.Direction()!=-1) return false;
+  if (c.Start(0.01)) return false; // a second click cannot reset a running calibration
+  c.Update(true,true,false,500,0.02); // starting at the top: retreat toward bottom
+  if (c.Direction()!=-1) return false;
+  c.Update(true,false,true,100,0.04);
+  if (c.Direction()!=0 || c.UpCount()!=0 || c.DownCount()!=0) return false; // seek is not counted
+  c.Abort();
+  if (c.Running() || c.Complete() || c.Direction()!=0 || c.MeanCounts()!=-1) return false;
+  c.Start(1); c.Update(false,false,false,100,1.02);
+  if (c.Running() || c.Direction()!=0) return false; // Disable/disconnect cancels
+  c.Start(2); c.Update(true,true,true,100,2.02);
+  if (c.Running() || c.Direction()!=0) return false;
+  c.Start(3); c.Update(true,false,false,100,3+lift_config::CALIBRATION_TRAVEL_TIMEOUT_S);
+  return !c.Running() && !c.Complete() && c.Direction()==0;
+}
+static_assert(lift_config::CALIBRATION_PASSES_PER_DIRECTION==3,"Requested calibration is three complete passes in each direction");
+static_assert(LiftCalibrationEndpointAndCancelContract(),"Calibration excludes homing, stops at contact, cancels on loss of enable and bounds a missing-limit seek");
+constexpr bool CalibratedStrokeSurvivesStop() {
+  LiftController c;
+  c.SetCalibratedStroke(1000.5); c.Stop(); c.SetCalibratedStroke(-1);
+  return c.HasStroke() && c.StrokeCounts()==1000.5;
+}
+static_assert(CalibratedStrokeSurvivesStop(),"Only a positive completed calibration replaces stroke; Stop retains the fractional count average");
 static_assert(servo_config::FLEX_DIO[0]==11 && servo_config::PWM[0]==21 &&
               servo_config::FLEX_DIO[1]==10 && servo_config::PWM[1]==20,
               "Physical FlexDIO 11/10 maps to WPI PWM 21/20, not PWM 11/10");

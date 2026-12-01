@@ -39,6 +39,7 @@ void RobotSubsystem::StopAll() {
   StopAutonomousLift();
   hardware_.StopServos(); servoTeleop_.Disarm();
   liftAutoUp_.SetBoolean(false); liftAutoDown_.SetBoolean(false); liftAutoStop_.SetBoolean(false);
+  liftCalibrate_.SetBoolean(false);
   hardware_.SetAutonomousDriveEnabled(false);
   hardware_.StopDrive();
 
@@ -79,7 +80,11 @@ void RobotSubsystem::Periodic() {
   if (startRight) startTapeRight_.SetBoolean(false);
   if (stop) stopTape_.SetBoolean(false);
   if (enabled && frc::RobotState::IsAutonomous() && !frc::RobotState::IsTest()) {
-    if (!autonomousSession_) hardware_.StopDrive();
+    if (liftCalibration_.Running()) {
+      // A stroke test owns only M3: keep XY stopped and consume navigation starts.
+      hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
+      if (stop || stopNav) StopAutonomousLift();
+    } else if (!autonomousSession_) hardware_.StopDrive();
     else if (stop || stopNav) {
       tapeRoutine_.Abort(); navigation_.Abort();
       hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive(); routineNotice_.clear();
@@ -118,7 +123,7 @@ void RobotSubsystem::Periodic() {
 }
 
 bool RobotSubsystem::StartAutonomousLift(int direction) {
-  if (!autonomousSession_ || !frc::DriverStation::GetInstance().IsDSAttached() ||
+  if (liftCalibration_.Running() || !autonomousSession_ || !frc::DriverStation::GetInstance().IsDSAttached() ||
       !frc::RobotState::IsEnabled() || !frc::RobotState::IsAutonomous() || frc::RobotState::IsTest() ||
       (direction!=1 && direction!=-1)) return false;
   // A new explicit task can replace an old one; no request is queued in Disabled.
@@ -126,6 +131,7 @@ bool RobotSubsystem::StartAutonomousLift(int direction) {
   return true;
 }
 void RobotSubsystem::StopAutonomousLift() {
+  liftCalibration_.Abort();
   autonomousLiftDirection_=0; lift_.Stop(); hardware_.StopLift();
 }
 void RobotSubsystem::UpdateLift(double now) {
@@ -134,16 +140,29 @@ void RobotSubsystem::UpdateLift(double now) {
   const bool autonomous=enabled && frc::RobotState::IsAutonomous() && autonomousSession_;
   const bool teleop=enabled && frc::RobotState::IsOperatorControl() && driver_.GetPOVCount()>0;
   const bool up=liftAutoUp_.GetBoolean(false),down=liftAutoDown_.GetBoolean(false),stop=liftAutoStop_.GetBoolean(false);
+  const bool calibrate=liftCalibrate_.GetBoolean(false);
   if (up) liftAutoUp_.SetBoolean(false);
   if (down) liftAutoDown_.SetBoolean(false);
   if (stop) liftAutoStop_.SetBoolean(false);
-  if (!autonomous) autonomousLiftDirection_=0;
-  else if (stop || (up && down)) StopAutonomousLift();
-  else if (up || down) StartAutonomousLift(up?1:-1);
+  if (calibrate) liftCalibrate_.SetBoolean(false);
+  if (!autonomous) { autonomousLiftDirection_=0; liftCalibration_.Abort(); }
+  else if (stop || (up && down) || (calibrate && (up || down))) StopAutonomousLift();
+  else if (calibrate && !liftCalibration_.Running()) {
+    StopAutonomousLift();
+    // Never mix this repeated full-stroke test with a chassis task.
+    if (navigation_.IsRunning()) navigation_.Abort();
+    tapeRoutine_.Abort(); hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
+    liftCalibration_.Start(now);
+  } else if (up || down) StartAutonomousLift(up?1:-1);
+  const bool calibrating=liftCalibration_.Running();
+  const bool upper=hardware_.LiftUpperPressed(),lower=hardware_.LiftLowerPressed();
+  const double raw=hardware_.GetLiftEncoderRaw();
+  liftCalibration_.Update(autonomous,upper,lower,raw,now);
+  if (calibrating && liftCalibration_.Complete()) lift_.SetCalibratedStroke(liftCalibration_.MeanCounts());
   const int pov=teleop?driver_.GetPOV():-1;
-  const int direction=autonomous?autonomousLiftDirection_:(pov==0?1:(pov==180?-1:0));
-  lift_.Update(autonomous || teleop,direction,hardware_.LiftUpperPressed(),hardware_.LiftLowerPressed(),
-      hardware_.GetLiftEncoderRaw(),now);
+  const int direction=calibrating?liftCalibration_.Direction():
+      (autonomous?autonomousLiftDirection_:(pov==0?1:(pov==180?-1:0)));
+  lift_.Update(autonomous || teleop,direction,upper,lower,raw,now);
   hardware_.SetLiftOutput(lift_.Output(),autonomous);
   // Endpoint completion is latched: a switch opening/bouncing cannot restart Auto.
   if (autonomous && direction!=0 && lift_.Output()==0) autonomousLiftDirection_=0;
@@ -327,12 +346,10 @@ void RobotSubsystem::UpdateSonarPoll(double now) {
 // Short labels and small numeric/boolean tiles fit the laptop without scrolling.
 void RobotSubsystem::InitializeLiftDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Lift");
-  tab.AddString("Lift status",[this] { return std::string("P8-r42 | ")+lift_.Status(); })
-      .WithPosition(0,0).WithSize(6,1);
-  tab.AddBoolean("Teleop enabled",[] { return frc::DriverStation::GetInstance().IsDSAttached() &&
-      frc::RobotState::IsEnabled() && frc::RobotState::IsOperatorControl(); }).WithPosition(6,0).WithSize(1,1);
-  tab.AddBoolean("Auto enabled",[this] { return autonomousSession_ && frc::DriverStation::GetInstance().IsDSAttached() &&
-      frc::RobotState::IsEnabled() && frc::RobotState::IsAutonomous(); }).WithPosition(7,0).WithSize(1,1);
+  tab.AddString("Lift status",[this] { return std::string("P8-r43 | ")+lift_.Status(); })
+      .WithPosition(0,0).WithSize(4,1);
+  tab.AddString("Calibration status",[this] { return std::string(liftCalibration_.Status()); })
+      .WithPosition(4,0).WithSize(4,1);
   tab.AddBoolean("Upper pressed (9)",[this] { return hardware_.LiftUpperPressed(); }).WithPosition(0,1).WithSize(2,1);
   tab.AddBoolean("Bottom pressed (8)",[this] { return hardware_.LiftLowerPressed(); }).WithPosition(2,1).WithSize(2,1);
   tab.AddNumber("M3 encoder counts",[this] { return hardware_.GetLiftEncoderRaw(); }).WithPosition(4,1).WithSize(2,1);
@@ -343,19 +360,32 @@ void RobotSubsystem::InitializeLiftDashboard() {
       .WithPosition(2,2).WithSize(2,1).GetEntry();
   liftAutoStop_=tab.Add("Stop lift",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
       .WithPosition(4,2).WithSize(2,1).GetEntry();
-  tab.AddBoolean("Bottom zero",[this] { return lift_.HasLowerReference(); }).WithPosition(6,2).WithSize(1,1);
-  tab.AddBoolean("Stroke measured",[this] { return lift_.HasStroke(); }).WithPosition(7,2).WithSize(1,1);
+  liftCalibrate_=tab.Add("Calibrate stroke",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
+      .WithPosition(6,2).WithSize(2,1).GetEntry();
+  tab.AddNumber("Stroke counts",[this] { return lift_.StrokeCounts(); }).WithPosition(0,3).WithSize(2,1);
   tab.AddNumber("From bottom counts",[this] { return lift_.FromBottom(hardware_.GetLiftEncoderRaw()); })
-      .WithPosition(0,3).WithSize(2,1);
-  tab.AddNumber("Stroke counts",[this] { return lift_.StrokeCounts(); }).WithPosition(2,3).WithSize(2,1);
-  tab.AddString("Stroke mm",[this] {
-    if (!lift_.HasStroke()) return std::string("Not measured");
-    return lift_config::MM_PER_ENCODER_COUNT>0?std::to_string(lift_.StrokeCounts()*lift_config::MM_PER_ENCODER_COUNT):
-        std::string("Set mm/count");
-  }).WithPosition(4,3).WithSize(2,1);
-  tab.AddString("Controls",[] { return std::string("Teleop: D-pad. Auto: endpoint buttons. +PWM = up."); })
-      .WithPosition(6,3).WithSize(2,1);
-  liftAutoUp_.SetBoolean(false); liftAutoDown_.SetBoolean(false); liftAutoStop_.SetBoolean(false);
+      .WithPosition(2,3).WithSize(2,1);
+  tab.AddNumber("Passes of 6",[this] { return liftCalibration_.UpCount()+liftCalibration_.DownCount(); })
+      .WithPosition(4,3).WithSize(1,1);
+  tab.AddBoolean("Calibrated",[this] { return liftCalibration_.Complete(); }).WithPosition(5,3).WithSize(1,1);
+  tab.AddBoolean("Teleop enabled",[] { return frc::DriverStation::GetInstance().IsDSAttached() &&
+      frc::RobotState::IsEnabled() && frc::RobotState::IsOperatorControl(); }).WithPosition(6,3).WithSize(1,1);
+  tab.AddBoolean("Auto enabled",[this] { return autonomousSession_ && frc::DriverStation::GetInstance().IsDSAttached() &&
+      frc::RobotState::IsEnabled() && frc::RobotState::IsAutonomous(); }).WithPosition(7,3).WithSize(1,1);
+  const auto passes=[this](bool up) {
+    std::ostringstream out;
+    for (int i=0;i<lift_config::CALIBRATION_PASSES_PER_DIRECTION;++i) {
+      if (i) out<<" / ";
+      const double value=up?liftCalibration_.UpSample(i):liftCalibration_.DownSample(i);
+      if (value<0) out<<"-"; else out<<std::fixed<<std::setprecision(0)<<value;
+    }
+    const double mean=up?liftCalibration_.UpMean():liftCalibration_.DownMean();
+    out<<" | avg "; if (mean<0) out<<"-"; else out<<std::fixed<<std::setprecision(1)<<mean;
+    return out.str();
+  };
+  tab.AddString("Up passes / mean",[passes] { return passes(true); }).WithPosition(0,4).WithSize(4,1);
+  tab.AddString("Down passes / mean",[passes] { return passes(false); }).WithPosition(4,4).WithSize(4,1);
+  liftAutoUp_.SetBoolean(false); liftAutoDown_.SetBoolean(false); liftAutoStop_.SetBoolean(false); liftCalibrate_.SetBoolean(false);
 }
 void RobotSubsystem::InitializeServoDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Servos");
@@ -370,7 +400,7 @@ void RobotSubsystem::InitializeMotionDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Motion");
   tab.AddString("Motion status",[this] {
     // Visible revision distinguishes this executable from stale robot/UI data.
-    const std::string revision="P8-r42 MVP | ";
+    const std::string revision="P8-r43 MVP | ";
     if (hardware_.HasDriveFault()) return revision+hardware_.GetDriveStatus();
     if (frc::RobotState::IsAutonomous()) return revision+"Autonomous drive diagnostics";
     return revision+teleopDrive_.GetStatus();
@@ -450,7 +480,7 @@ void RobotSubsystem::InitializeSensingDashboard() {
 void RobotSubsystem::InitializeTapeDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Tape test");
   tab.AddString("Tape status",[this] {
-    return std::string("P8-r42 MVP | ")+(!navigationSelected_ && !routineNotice_.empty()?routineNotice_:tapeRoutine_.GetStatus());
+    return std::string("P8-r43 MVP | ")+(!navigationSelected_ && !routineNotice_.empty()?routineNotice_:tapeRoutine_.GetStatus());
   }).WithPosition(0,0).WithSize(6,1);
   stopTape_=tab.Add("Stop tape",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
       .WithPosition(6,0).WithSize(2,1).GetEntry();
@@ -493,7 +523,7 @@ void RobotSubsystem::InitializeNavigationDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Navigation");
   tab.AddString("Navigation / reference status",[this] {
     const bool reference=navigation_.GetState()==GoalNavigationRoutine::State::Reference || !navigation_.HasReference();
-    std::string status=std::string("P8-r42 MVP | ")+(navigationSelected_ && !routineNotice_.empty()?routineNotice_:
+    std::string status=std::string("P8-r43 MVP | ")+(navigationSelected_ && !routineNotice_.empty()?routineNotice_:
         (reference?navigation_.InitializationStatus():navigation_.Status()));
     if (navigation_.HasReference()) status+=" | from "+std::string(selectedSource_<navigation_config::GOAL_COUNT?
         navigation_config::GOALS[selectedSource_].name:"Current pose");

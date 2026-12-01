@@ -91,6 +91,9 @@ static constexpr int TITAN_PORT=3,UPPER_LIMIT_DIO=9,LOWER_LIMIT_DIO=8;
 static constexpr bool UPPER_ACTIVE_LEVEL=false,LOWER_ACTIVE_LEVEL=false;
 static constexpr double UP_OUTPUT=0.20,DOWN_OUTPUT=0.15;
 static constexpr double ENDPOINT_SETTLE_S=0.10;
+static constexpr int CALIBRATION_PASSES_PER_DIRECTION=3;
+// Calibration-only watchdogs; no time restriction is added to Teleop lifting.
+static constexpr double CALIBRATION_TRAVEL_TIMEOUT_S=60,CALIBRATION_SETTLE_TIMEOUT_S=5;
 static constexpr double MM_PER_ENCODER_COUNT=0; // unknown: enter after mechanism calibration
 // Confirmed on robot: positive M3 output raises; raw encoder counts increase.
 }

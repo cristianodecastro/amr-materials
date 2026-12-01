@@ -206,8 +206,9 @@ class RobotSubsystem : public frc2::SubsystemBase {
   frc::Joystick driver_{localization_config::DRIVER_JOYSTICK_PORT};
   TeleopDriveController teleopDrive_;
   LiftController lift_;
+  LiftStrokeCalibration liftCalibration_;
   ServoTeleopController servoTeleop_;
-  nt::NetworkTableEntry liftAutoUp_,liftAutoDown_,liftAutoStop_;
+  nt::NetworkTableEntry liftAutoUp_,liftAutoDown_,liftAutoStop_,liftCalibrate_;
   int autonomousLiftDirection_=0;
   bool driverConnected_=false;
   double driverRawX_=0,driverRawY_=0;

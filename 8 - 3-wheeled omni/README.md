@@ -244,9 +244,9 @@ Future routines can call `RobotSubsystem::StartAutonomousLift(+1)` for the upper
 
 ### Stroke measurement and physical checks
 
-The full lift stroke and encoder-to-mm scale remain unknown. At each endpoint, the software records raw counts only after the switch is pressed, output is zero, and counts stay stable for 0.10 seconds. The bottom establishes **Bottom zero** and signed **From bottom counts**. Visiting both physical endpoints establishes **Stroke counts** = upper counts - bottom counts; a reversed/nonpositive span is not accepted as a measured stroke. Endpoint observations happen in either mode and while Disabled. They remain in RAM; there is no Titan encoder reset and no change to drive encoder baselines.
+The full lift stroke and encoder-to-mm scale remain unknown. At each endpoint, the software records raw counts only after the switch is pressed, output is zero, and counts stay stable for 0.10 seconds. The bottom establishes the software encoder zero used by **From bottom counts**. Before a repeated calibration, visiting both physical endpoints establishes **Stroke counts** = upper counts - bottom counts; a reversed/nonpositive span is not accepted as a measured stroke. A completed six-pass calibration replaces that single-span estimate with its average, which later single endpoint visits do not overwrite. Endpoint observations happen in either mode and while Disabled. They remain in RAM; there is no Titan encoder reset and no change to drive encoder baselines.
 
-After measuring physical vertical travel, set `lift_config::MM_PER_ENCODER_COUNT = physical_stroke_mm / measured_stroke_counts`. It defaults to 0 and the dashboard shows an uncalibrated mm scale until supplied. Lift powers, switch ports/active levels, endpoint observation settling, servo ports/buttons/range and the unknown Z conversion are in `RobotConfig.h`.
+After measuring physical vertical travel, set `lift_config::MM_PER_ENCODER_COUNT = physical_stroke_mm / measured_stroke_counts`. It defaults to 0; encoder counts do not represent a calibrated millimeter height until supplied. Lift powers, switch ports/active levels, endpoint observation settling, servo ports/buttons/range and the unknown Z conversion are in `RobotConfig.h`.
 
 1. Deploy project 8, keep Disabled, and open Lift. Verify Upper pressed (9) and Bottom pressed (8) respond correctly by hand before moving M3.
 2. Enable Teleop; make short D-pad Up/Down commands. Verify +20% raises/increments and -15% lowers/decrements. Release must show PWM=0. Try lifting while driving to confirm independence.
@@ -255,3 +255,31 @@ After measuring physical vertical travel, set `lift_config::MM_PER_ENCODER_COUNT
 5. Only after checking physical endpoint stops, enable Autonomous and exercise the Lift endpoint buttons and Stop lift. Verify entering Autonomous alone leaves M3 at zero and Disable cancels a running task.
 
 Validation uses Debug/Release builds and compile-time policy checks for continuous lift operation, both directional limits, retreat, endpoint bounce, signed endpoint measurement, servo mapping, independent button edges and mode gates. No motion simulation or hardware test is run by the coding agent. Project 7 and build/vendor configuration remain unchanged.
+
+### Repeated Z stroke calibration (P8-r43)
+
+Open **Lift**, select and enable **Autonomous** in Control Station, then press **Calibrate stroke**. A button press while Disabled or Teleop is consumed without starting or queuing a calibration. No controller is required for this Autonomous task. Existing Teleop D-pad behavior is unchanged.
+
+The selected first endpoint is the **bottom switch on FlexDIO 8**. If the lift is already there, it starts from there; otherwise it lowers at the existing fixed -15% PWM until that switch is reached. An initial move from the middle or upper endpoint to find the bottom is not included in the measurements.
+
+The routine then runs three full cycles:
+
+1. Record the stopped encoder value at the bottom; raise at fixed +20% PWM until the upper switch on FlexDIO 9 stops M3. Wait for a pressed switch and unchanged counts for 0.10 s, then record `up[i] = upper_raw - bottom_raw`.
+2. Use that same stopped upper reading as the next baseline; lower at fixed -15% PWM until the bottom switch stops M3. After the same settling observation, record `down[i] = upper_raw - bottom_raw` as a positive full-stroke count.
+3. Repeat until **three upward and three downward** measurements have been collected. Finish stopped at the bottom; no further reversal is requested.
+
+PWM is constant during each moving pass; there is no ramp, trim, timed jog cutoff or encoder speed compensation. This is fixed motor duty, not regulated mechanical velocity: load can make actual raising and lowering speeds different. Counts include travel from the stopped start endpoint to the stopped end endpoint, including any coast after initial switch contact. Stopping at contact is immediate at the next normal control update; the 0.10 s observation happens afterward at zero output. Switch bounce cannot restart movement into that endpoint.
+
+**Up passes / mean** and **Down passes / mean** display all six individual positive deltas and the respective directional averages. **Passes of 6** shows progress, **Calibrated** becomes true only after all six valid passes, and **Stroke counts** becomes:
+
+`(up1 + up2 + up3 + down1 + down2 + down3) / 6`
+
+The fractional average is retained without rounding in `LiftController::StrokeCounts()`. These are raw Titan encoder counts (`GetRaw()`), not millimeters and not counts divided by four. The ordinary M3 raw encoder is never reset. The result is retained across Stop/Disable/mode changes in RAM, but not across program restart. A cancelled or failed run does not replace an earlier completed result. The **Calibrated** flag describes the latest calibration attempt; Stroke counts may still contain a previous accepted result if a retry is cancelled. No encoder-to-mm scale is inferred from counts alone.
+
+During calibration the chassis is stopped and any active navigation/tape task is cancelled. New XY task starts are ignored until calibration finishes or is cancelled. The separate upper/bottom endpoint buttons do not interrupt an active calibration; use **Stop lift** first. Stop lift, Disable, loss of Control Station, or a mode change cancels the sequence with M3=0 and no automatic resume. The existing navigation/tape Stop buttons also cancel an active calibration. Starting a new calibration resets its displayed sample list.
+
+The only added calibration guards are both switches pressed, invalid encoder/time, a wrong-sign or zero measured stroke, and failure to reach/settle at an endpoint. A moving leg may last up to `CALIBRATION_TRAVEL_TIMEOUT_S=60`, and endpoint settling up to `CALIBRATION_SETTLE_TIMEOUT_S=5`, in `RobotConfig.h::lift_config`. These bounds prevent an endless powered test if a limit fails; they do not add a Teleop jog restriction. The standard endpoint hardware guards remain active throughout.
+
+After the first physical test, inspect the three upward and three downward values separately. Their averages should be close before treating the combined number as a repeatable stroke. A noticeable directional difference is useful evidence of mechanical play, switch actuation repeatability or encoder counting, and is not hidden by discarding samples. Measure actual Z travel in mm separately if a millimeter height conversion is required.
+
+Validation: Debug/Release compilation and compile-time checks for calibration start/cancel behavior, contact stopping, exclusion of the initial bottom seek, mode loss, both-switch conflict, travel watchdog and retention of a valid averaged stroke. No simulated robot traversal or hardware actuation is performed by the coding agent. Project 7 is unchanged.
