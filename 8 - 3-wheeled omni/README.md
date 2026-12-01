@@ -226,9 +226,11 @@ Motion's three yaw values are raw / arena reference / stationary correction; the
 
 Physical FlexDIO numbering and WPI PWM numbering differ. The last two FlexDIO header signals are PWM 20 and 21; PWM(10) and PWM(11) address different pins. Upper/bottom switches remain digital inputs on 9/8; sonars remain 0/1 and 2/3. The IRs use the separate Analog Input 0/1 header, so they do not share these servo pins. Mapping: [Studica WPI channel addressing](https://docs.wsr.studica.com/en/latest/docs/VMX/wpi-channel-addressing.html), [official PWM header diagram](https://raw.githubusercontent.com/studica/studica-docs-worldskills/master/source/docs/VMX/images/FlexDIO_HCDIO_And_AnalogIn_Headers_Trimmed_WPIChannels_PWM.jpg).
 
+Edit lift duty directly in `src/main/include/RobotConfig.h`: `lift_config::UP_OUTPUT=0.40` (40% upward) and `lift_config::DOWN_OUTPUT=0.30` (30% downward). These values apply to Teleop, autonomous endpoint tasks and calibration. There is no speed multiplier; use `0.20` / `0.15` to restore the original duties. PWM duty does not guarantee a particular mechanical speed.
+
 ### Teleoperated operation
 
-Enable Teleop in Control Station. D-pad Up commands M3 at +20%; D-pad Down commands -15%; release stops M3. Motor direction is confirmed and fixed: no direction-verification checkbox, polarity chooser, neutral-arming wait, three-second jog cutoff or encoder-progress hold remains. Chassis sticks and lift can operate together, independently of drive/IMU arming. No automatic height-holding torque is applied.
+Enable Teleop in Control Station. D-pad Up commands M3 at +40%; D-pad Down commands -30%; release stops M3. Motor direction is confirmed and fixed: no direction-verification checkbox, polarity chooser, neutral-arming wait, three-second jog cutoff or encoder-progress hold remains. Chassis sticks and lift can operate together, independently of drive/IMU arming. No automatic height-holding torque is applied.
 
 The upper switch stops upward M3 output; the bottom switch stops downward M3 output. Movement away from an active limit remains available. Both switches pressed stop M3 in both directions. Each endpoint check is repeated in the hardware output method in both Teleop and Autonomous, so an actuator request cannot bypass a limit. Contact latches the current held direction until release or retreat, preventing switch bounce from restarting travel into the endpoint. These lift endpoint events stop **M3**, not the XY wheels. Disabled, Test or Control Station disconnection stops M3 as well.
 
@@ -249,7 +251,7 @@ The full lift stroke and encoder-to-mm scale remain unknown. At each endpoint, t
 After measuring physical vertical travel, set `lift_config::MM_PER_ENCODER_COUNT = physical_stroke_mm / measured_stroke_counts`. It defaults to 0; encoder counts do not represent a calibrated millimeter height until supplied. Lift powers, switch ports/active levels, endpoint observation settling, servo ports/buttons/range and the unknown Z conversion are in `RobotConfig.h`.
 
 1. Deploy project 8, keep Disabled, and open Lift. Verify Upper pressed (9) and Bottom pressed (8) respond correctly by hand before moving M3.
-2. Enable Teleop; make short D-pad Up/Down commands. Verify +20% raises/increments and -15% lowers/decrements. Release must show PWM=0. Try lifting while driving to confirm independence.
+2. Enable Teleop; make short D-pad Up/Down commands. Verify +40% raises/increments and -30% lowers/decrements. Release must show PWM=0. Try lifting while driving to confirm independence.
 3. Approach each actual endpoint and verify its switch stops M3. Verify the opposite direction can leave that endpoint. Do not manually press switches while collecting endpoint stroke measurements.
 4. In Servos, release all controls, then press/release Triangle twice to check 0/180 toggling on physical FlexDIO 10. Repeat L1 independently, then R1 independently, on FlexDIO 11; each accepted press changes the target by 15 degrees. Watch linkage clearance during the initial tests.
 5. Only after checking physical endpoint stops, enable Autonomous and exercise the Lift endpoint buttons and Stop lift. Verify entering Autonomous alone leaves M3 at zero and Disable cancels a running task.
@@ -260,12 +262,12 @@ Validation uses Debug/Release builds and compile-time policy checks for continuo
 
 Open **Lift**, select and enable **Autonomous** in Control Station, then press **Calibrate stroke**. A button press while Disabled or Teleop is consumed without starting or queuing a calibration. No controller is required for this Autonomous task. Existing Teleop D-pad behavior is unchanged.
 
-The selected first endpoint is the **bottom switch on FlexDIO 8**. If the lift is already there, it starts from there; otherwise it lowers at the existing fixed -15% PWM until that switch is reached. An initial move from the middle or upper endpoint to find the bottom is not included in the measurements.
+The selected first endpoint is the **bottom switch on FlexDIO 8**. If the lift is already there, it starts from there; otherwise it lowers at the existing fixed -30% PWM until that switch is reached. An initial move from the middle or upper endpoint to find the bottom is not included in the measurements.
 
 The routine then runs three full cycles:
 
-1. Record the stopped encoder value at the bottom; raise at fixed +20% PWM until the upper switch on FlexDIO 9 stops M3. Wait for a pressed switch and unchanged counts for 0.10 s, then record `up[i] = upper_raw - bottom_raw`.
-2. Use that same stopped upper reading as the next baseline; lower at fixed -15% PWM until the bottom switch stops M3. After the same settling observation, record `down[i] = upper_raw - bottom_raw` as a positive full-stroke count.
+1. Record the stopped encoder value at the bottom; raise at fixed +40% PWM until the upper switch on FlexDIO 9 stops M3. Wait for a pressed switch and unchanged counts for 0.10 s, then record `up[i] = upper_raw - bottom_raw`.
+2. Use that same stopped upper reading as the next baseline; lower at fixed -30% PWM until the bottom switch stops M3. After the same settling observation, record `down[i] = upper_raw - bottom_raw` as a positive full-stroke count.
 3. Repeat until **three upward and three downward** measurements have been collected. Finish stopped at the bottom; no further reversal is requested.
 
 PWM is constant during each moving pass; there is no ramp, trim, timed jog cutoff or encoder speed compensation. This is fixed motor duty, not regulated mechanical velocity: load can make actual raising and lowering speeds different. Counts include travel from the stopped start endpoint to the stopped end endpoint, including any coast after initial switch contact. Stopping at contact is immediate at the next normal control update; the 0.10 s observation happens afterward at zero output. Switch bounce cannot restart movement into that endpoint.

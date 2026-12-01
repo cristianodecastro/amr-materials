@@ -89,7 +89,12 @@ namespace lift_config {
 static constexpr int TITAN_PORT=3,UPPER_LIMIT_DIO=9,LOWER_LIMIT_DIO=8;
 // Confirmed NO switches: pressing closes signal to ground.
 static constexpr bool UPPER_ACTIVE_LEVEL=false,LOWER_ACTIVE_LEVEL=false;
-static constexpr double UP_OUTPUT=0.20,DOWN_OUTPUT=0.15;
+// Shared by Teleop, autonomous endpoint tasks and stroke calibration.
+// Edit duties directly: 0.40 = 40%. PWM is not regulated speed.
+static constexpr double UP_OUTPUT=0.40;
+static constexpr double DOWN_OUTPUT=0.30;
+static_assert(UP_OUTPUT>0 && UP_OUTPUT<=1 && DOWN_OUTPUT>0 && DOWN_OUTPUT<=1,
+              "Lift UP_OUTPUT and DOWN_OUTPUT must be above zero and at most 1.0 (100%)");
 static constexpr double ENDPOINT_SETTLE_S=0.10;
 static constexpr int CALIBRATION_PASSES_PER_DIRECTION=3;
 // Calibration-only watchdogs; no time restriction is added to Teleop lifting.
