@@ -43,7 +43,8 @@ class Hardware {
   std::string GetDriveStatus() const;
   void StopDrive();
   void StopLift();
-  void SetLiftOutput(double logicalOutput,bool autonomousCommand);
+  // All lift tasks request a direction; this boundary resolves configured PWM.
+  void SetLiftDirection(int direction,bool autonomousCommand);
   void SetServoAngle(int servo,double degrees,bool enabled);
   void StopServos();
   double GetLiftEncoderRaw() { return liftEncoder_.GetRaw(); }

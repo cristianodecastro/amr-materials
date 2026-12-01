@@ -37,6 +37,7 @@ class LiftController {
     status_=direction>0?"Lift moving up":"Lift moving down";
   }
   constexpr double Output() const { return output_; }
+  constexpr int Direction() const { return output_>0?1:(output_<0?-1:0); }
   constexpr const char* Status() const { return status_; }
   constexpr bool HasLowerReference() const { return haveLower_; }
   constexpr bool HasStroke() const { return calibratedStroke_>0 || (haveLower_ && haveUpper_ && upperRaw_>lowerRaw_); }
@@ -185,6 +186,13 @@ inline constexpr int TitanPercent(double output,double cap) {
   const int wanted=static_cast<int>(std::round(std::min(cap,std::fabs(output))*100));
   const int percent=std::min(maximum,wanted);
   return output<0?-percent:percent;
+}
+// One PWM resolver for every lift task; no caller-supplied duty or drive floor.
+inline constexpr int LiftTitanPercent(int direction,bool upper,bool lower) {
+  if ((direction!=1 && direction!=-1) || (upper && lower) ||
+      (direction>0 && upper) || (direction<0 && lower)) return 0;
+  const double duty=direction>0?lift_config::UP_OUTPUT:-lift_config::DOWN_OUTPUT;
+  return TitanPercent(duty,std::fabs(duty));
 }
 // One electrical boundary for Teleop and Autonomous: preserve true zero,
 // enforce the minimum running duty, then apply wiring polarity. The cap wins:

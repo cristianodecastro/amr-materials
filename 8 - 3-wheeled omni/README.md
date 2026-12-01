@@ -228,6 +228,10 @@ Physical FlexDIO numbering and WPI PWM numbering differ. The last two FlexDIO he
 
 Edit lift duty directly in `src/main/include/RobotConfig.h`: `lift_config::UP_OUTPUT=0.40` (40% upward) and `lift_config::DOWN_OUTPUT=0.30` (30% downward). These values apply to Teleop, autonomous endpoint tasks and calibration. There is no speed multiplier; use `0.20` / `0.15` to restore the original duties. PWM duty does not guarantee a particular mechanical speed.
 
+P8-r44 resolves the lift PWM once at the final hardware boundary: Teleop, endpoint moves, bottom-seeking and all calibration passes request only Up/Down/Stop, and the output uses `UP_OUTPUT` / `DOWN_OUTPUT` directly. The existing Lift status starts with **P8-r44 U40/D30%** for the current header values; those numbers are computed from the compiled configuration. **M3 PWM %** reports the actual software command sent to Titan, with zero at a stop or active limit. This is command telemetry, not measured motor duty or speed.
+
+If an older -15% command is still displayed, first verify that this revision and U40/D30% appear after deploying **project 8**. Header changes require compiling and deploying the robot executable; they cannot update the already-running process. To rule out stale local build objects, use `./gradlew.bat clean assemble -PteamNumber=23 --offline` in project 8 before deploying. A clean Debug/Release build was performed for this change. The source audit found no remaining fixed 15% lift command; the previously running robot binary was not available for inspection.
+
 ### Teleoperated operation
 
 Enable Teleop in Control Station. D-pad Up commands M3 at +40%; D-pad Down commands -30%; release stops M3. Motor direction is confirmed and fixed: no direction-verification checkbox, polarity chooser, neutral-arming wait, three-second jog cutoff or encoder-progress hold remains. Chassis sticks and lift can operate together, independently of drive/IMU arming. No automatic height-holding torque is applied.

@@ -62,20 +62,17 @@ Hardware::Hardware() {
 }
 
 void Hardware::StopLift() { liftMotor_.Set(0); liftCommand_=0; }
-void Hardware::SetLiftOutput(double logicalOutput,bool autonomousCommand) {
+void Hardware::SetLiftDirection(int direction,bool autonomousCommand) {
   const bool autonomousAllowed=frc::DriverStation::GetInstance().IsDSAttached() &&
       frc::RobotState::IsEnabled() && frc::RobotState::IsAutonomous() && !frc::RobotState::IsTest();
   const bool allowed=autonomousCommand?autonomousAllowed:TeleopMotorMotionAllowed();
-  if (!allowed || !std::isfinite(logicalOutput)) {
+  if (!allowed || (direction!=1 && direction!=-1)) {
     StopLift(); return;
   }
-  const bool upper=LiftUpperPressed(),lower=LiftLowerPressed();
-  const int direction=logicalOutput>0?1:(logicalOutput<0?-1:0);
-  if (LiftController::LimitOutput(direction,upper,lower)==0) {
-    StopLift(); return;
-  }
-  const double cap=logicalOutput>0?lift_config::UP_OUTPUT:lift_config::DOWN_OUTPUT;
-  const int percent=motor_output::TitanPercent(logicalOutput,cap);
+  // Authoritative duties for Teleop, endpoint moves and all calibration passes.
+  // Accepting only a direction prevents a task from retaining an older PWM.
+  const int percent=motor_output::LiftTitanPercent(direction,LiftUpperPressed(),LiftLowerPressed());
+  if (percent==0) { StopLift(); return; }
   liftCommand_=percent/100.0;
   liftMotor_.Set(motor_output::TitanSetArgument(percent));
 }

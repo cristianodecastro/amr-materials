@@ -127,6 +127,14 @@ constexpr bool LiftDirectionAndLimitInterlocks() {
   lift.Update(false,-1,false,false,0,30.18); return lift.Output()==0;
 }
 static_assert(LiftDirectionAndLimitInterlocks(),"Continuous lift command in either mode; directional endpoints stop M3 but permit retreat");
+static_assert(motor_output::LiftTitanPercent(1,false,false)==static_cast<int>(std::floor(lift_config::UP_OUTPUT*100+1e-9)) &&
+              motor_output::LiftTitanPercent(-1,false,false)==-static_cast<int>(std::floor(lift_config::DOWN_OUTPUT*100+1e-9)),
+              "Final M3 electrical commands must use the RobotConfig lift duties, not old values or the wheel floor");
+static_assert(motor_output::LiftTitanPercent(1,true,false)==0 && motor_output::LiftTitanPercent(-1,false,true)==0 &&
+              motor_output::LiftTitanPercent(1,true,true)==0 && motor_output::LiftTitanPercent(-1,true,true)==0 &&
+              motor_output::LiftTitanPercent(0,false,false)==0 && motor_output::LiftTitanPercent(2,false,false)==0 &&
+              motor_output::LiftTitanPercent(1,false,true)>0 && motor_output::LiftTitanPercent(-1,true,false)<0,
+              "Final lift output stops at each respective limit, permits retreat, and rejects invalid directions");
 static_assert(LiftController::LimitOutput(1,true,false)==0 && LiftController::LimitOutput(-1,false,true)==0 &&
               LiftController::LimitOutput(1,false,true)==lift_config::UP_OUTPUT &&
               LiftController::LimitOutput(-1,true,false)==-lift_config::DOWN_OUTPUT &&

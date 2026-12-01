@@ -163,7 +163,7 @@ void RobotSubsystem::UpdateLift(double now) {
   const int direction=calibrating?liftCalibration_.Direction():
       (autonomous?autonomousLiftDirection_:(pov==0?1:(pov==180?-1:0)));
   lift_.Update(autonomous || teleop,direction,upper,lower,raw,now);
-  hardware_.SetLiftOutput(lift_.Output(),autonomous);
+  hardware_.SetLiftDirection(lift_.Direction(),autonomous);
   // Endpoint completion is latched: a switch opening/bouncing cannot restart Auto.
   if (autonomous && direction!=0 && lift_.Output()==0) autonomousLiftDirection_=0;
 }
@@ -346,7 +346,12 @@ void RobotSubsystem::UpdateSonarPoll(double now) {
 // Short labels and small numeric/boolean tiles fit the laptop without scrolling.
 void RobotSubsystem::InitializeLiftDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Lift");
-  tab.AddString("Lift status",[this] { return std::string("P8-r43 | ")+lift_.Status(); })
+  tab.AddString("Lift status",[this] {
+    std::ostringstream out;
+    out<<"P8-r44 U"<<std::round(lift_config::UP_OUTPUT*100)
+       <<"/D"<<std::round(lift_config::DOWN_OUTPUT*100)<<"% | "<<lift_.Status();
+    return out.str();
+  })
       .WithPosition(0,0).WithSize(4,1);
   tab.AddString("Calibration status",[this] { return std::string(liftCalibration_.Status()); })
       .WithPosition(4,0).WithSize(4,1);
@@ -400,7 +405,7 @@ void RobotSubsystem::InitializeMotionDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Motion");
   tab.AddString("Motion status",[this] {
     // Visible revision distinguishes this executable from stale robot/UI data.
-    const std::string revision="P8-r43 MVP | ";
+    const std::string revision="P8-r44 MVP | ";
     if (hardware_.HasDriveFault()) return revision+hardware_.GetDriveStatus();
     if (frc::RobotState::IsAutonomous()) return revision+"Autonomous drive diagnostics";
     return revision+teleopDrive_.GetStatus();
@@ -480,7 +485,7 @@ void RobotSubsystem::InitializeSensingDashboard() {
 void RobotSubsystem::InitializeTapeDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Tape test");
   tab.AddString("Tape status",[this] {
-    return std::string("P8-r43 MVP | ")+(!navigationSelected_ && !routineNotice_.empty()?routineNotice_:tapeRoutine_.GetStatus());
+    return std::string("P8-r44 MVP | ")+(!navigationSelected_ && !routineNotice_.empty()?routineNotice_:tapeRoutine_.GetStatus());
   }).WithPosition(0,0).WithSize(6,1);
   stopTape_=tab.Add("Stop tape",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
       .WithPosition(6,0).WithSize(2,1).GetEntry();
@@ -523,7 +528,7 @@ void RobotSubsystem::InitializeNavigationDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Navigation");
   tab.AddString("Navigation / reference status",[this] {
     const bool reference=navigation_.GetState()==GoalNavigationRoutine::State::Reference || !navigation_.HasReference();
-    std::string status=std::string("P8-r43 MVP | ")+(navigationSelected_ && !routineNotice_.empty()?routineNotice_:
+    std::string status=std::string("P8-r44 MVP | ")+(navigationSelected_ && !routineNotice_.empty()?routineNotice_:
         (reference?navigation_.InitializationStatus():navigation_.Status()));
     if (navigation_.HasReference()) status+=" | from "+std::string(selectedSource_<navigation_config::GOAL_COUNT?
         navigation_config::GOALS[selectedSource_].name:"Current pose");
