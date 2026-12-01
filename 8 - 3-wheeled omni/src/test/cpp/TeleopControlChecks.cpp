@@ -168,7 +168,7 @@ constexpr bool LiftCalibrationEndpointAndCancelContract() {
   c.Start(3); c.Update(true,false,false,100,3+lift_config::CALIBRATION_TRAVEL_TIMEOUT_S);
   return !c.Running() && !c.Complete() && c.Direction()==0;
 }
-static_assert(lift_config::CALIBRATION_PASSES_PER_DIRECTION==3,"Requested calibration is three complete passes in each direction");
+static_assert(lift_config::CALIBRATION_PASSES_PER_DIRECTION==2,"Warm-up calibration runs two complete passes in each direction");
 static_assert(LiftCalibrationEndpointAndCancelContract(),"Calibration excludes homing, stops at contact, cancels on loss of enable and bounds a missing-limit seek");
 constexpr bool CalibratedStrokeSurvivesStop() {
   LiftController c;
@@ -176,6 +176,61 @@ constexpr bool CalibratedStrokeSurvivesStop() {
   return c.HasStroke() && c.StrokeCounts()==1000.5;
 }
 static_assert(CalibratedStrokeSurvivesStop(),"Only a positive completed calibration replaces stroke; Stop retains the fractional count average");
+constexpr bool LiftHeightScaleAndZero() {
+  LiftController c;
+  if (c.HeightMM(100)!=-1) return false;
+  c.ObserveEncoder(true,false,true,100,0);
+  c.ObserveEncoder(true,false,true,100,0.2);
+  return c.HasLowerReference() && c.HeightMM(100)==0 &&
+      c.HeightMM(100+lift_config::FULL_STROKE_COUNTS)>lift_config::TRAVEL_MM-1e-9 &&
+      c.HeightMM(100+lift_config::FULL_STROKE_COUNTS)<lift_config::TRAVEL_MM+1e-9;
+}
+static_assert(LiftHeightScaleAndZero(),"A stopped bottom visit establishes Z=0; 3806 raw counts represent 200 mm");
+constexpr bool LiftPositionTaskGuardsAndEndpointStops() {
+  LiftPositionController c;
+  if (c.MoveTo(-1) || c.MoveTo(lift_config::TRAVEL_MM+1)) return false;
+  c.MoveTo(100); c.Update(true,false,0,false,false,0.02);
+  if (c.Active() || c.Output()!=0) return false; // absolute height needs a bottom reference
+  c.MoveTo(100); c.Update(true,true,0,false,false,0.02);
+  if (!c.Active() || c.Output()<lift_config::MIN_RUNNING_OUTPUT || c.Output()>lift_config::UP_OUTPUT) return false;
+  c.Update(true,true,0,true,false,0.02); if (c.Output()!=0 || c.Active()) return false;
+  c.MoveTo(50); c.Update(true,true,100,true,false,0.02); // retreat from upper limit
+  if (c.Output()>-lift_config::MIN_RUNNING_OUTPUT || c.Output()<-lift_config::DOWN_OUTPUT) return false;
+  c.Update(false,true,100,false,false,0.02); if (c.Active() || c.Output()!=0) return false;
+  c.MoveTo(100); c.Update(true,true,100,false,false,0.02); if (c.Output()!=0) return false;
+  c.Stop(); return !c.Active() && !c.Reached() && c.Output()==0;
+}
+static_assert(LiftPositionTaskGuardsAndEndpointStops(),"Height tasks require zero, use bounded ramp output, permit retreat and stop on limits/Disable/target");
+constexpr bool LiftDefaultAndTolerance() {
+  LiftPositionController c;
+  if (c.TargetMM()!=lift_config::DEFAULT_HEIGHT_MM || c.Active() || c.Output()!=0) return false;
+  c.MoveTo(lift_config::DEFAULT_HEIGHT_MM);
+  c.Update(true,true,lift_config::DEFAULT_HEIGHT_MM-lift_config::POSITION_TOLERANCE_MM,false,false,0.02);
+  if (c.Output()!=0) return false;
+  c.Update(true,true,lift_config::DEFAULT_HEIGHT_MM-lift_config::POSITION_TOLERANCE_MM-1,false,false,0.02);
+  return c.Output()>0;
+}
+static_assert(LiftDefaultAndTolerance(),"Default upper target is inactive until requested; correction starts only outside the configured height tolerance");
+constexpr bool LiftUnreferencedJogLimitLatch() {
+  LiftPositionController c;
+  c.JogUnreferenced(true,1,false,false,0.02); if (c.Output()<=0) return false;
+  c.JogUnreferenced(true,1,true,false,0.02); if (c.Output()!=0) return false;
+  c.JogUnreferenced(true,1,false,false,0.02); if (c.Output()!=0) return false;
+  c.JogUnreferenced(true,-1,true,false,0.02); if (c.Output()>=0) return false;
+  c.JogUnreferenced(true,-1,false,true,0.02); if (c.Output()!=0) return false;
+  c.JogUnreferenced(true,-1,false,false,0.02); if (c.Output()!=0) return false;
+  c.Stop(); c.JogUnreferenced(true,1,false,true,0.02);
+  return c.Output()>0;
+}
+static_assert(LiftUnreferencedJogLimitLatch(),"Switch bounce cannot restart a held unreferenced jog; retreat and release remain available");
+static_assert(motor_output::LiftPositionTitanPercent(0,false,false)==0 &&
+              motor_output::LiftPositionTitanPercent(0.01,false,false)==static_cast<int>(lift_config::MIN_RUNNING_OUTPUT*100) &&
+              motor_output::LiftPositionTitanPercent(-0.01,false,false)==-static_cast<int>(lift_config::MIN_RUNNING_OUTPUT*100) &&
+              motor_output::LiftPositionTitanPercent(1,false,false)==motor_output::LiftTitanPercent(1,false,false) &&
+              motor_output::LiftPositionTitanPercent(-1,false,false)==motor_output::LiftTitanPercent(-1,false,false) &&
+              motor_output::LiftPositionTitanPercent(0.2,true,false)==0 &&
+              motor_output::LiftPositionTitanPercent(-0.2,false,true)==0,
+              "Variable lift PWM retains the nonzero floor, independent caps, true zero and final physical switch guards");
 static_assert(servo_config::FLEX_DIO[0]==11 && servo_config::PWM[0]==21 &&
               servo_config::FLEX_DIO[1]==10 && servo_config::PWM[1]==20,
               "Physical FlexDIO 11/10 maps to WPI PWM 21/20, not PWM 11/10");

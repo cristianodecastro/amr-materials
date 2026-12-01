@@ -18,11 +18,7 @@ class LiftController {
   constexpr void Update(bool allowed,int direction,bool upper,bool lower,double count,double now) {
     const bool stopped=output_==0;
     output_=0;
-    if (Finite(count) && Finite(now) && !(upper && lower)) {
-      Observe(lower,stopped,count,now,lowerStable_,lowerRaw_,haveLower_);
-      Observe(upper,stopped,count,now,upperStable_,upperRaw_,haveUpper_);
-      previousObservedCount_=count;
-    } else lowerStable_=upperStable_=-1;
+    ObserveEncoder(stopped,upper,lower,count,now);
     if (!allowed) { Stop(); status_="Disabled/disconnected: lift stopped"; return; }
     if (upper && lower) { Stop(); status_="Both lift limits pressed: lift stopped"; return; }
     if (!direction) { Stop(); return; }
@@ -36,12 +32,20 @@ class LiftController {
     output_=LimitOutput(direction,upper,lower);
     status_=direction>0?"Lift moving up":"Lift moving down";
   }
+  constexpr void ObserveEncoder(bool stopped,bool upper,bool lower,double count,double now) {
+    if (Finite(count) && Finite(now) && !(upper && lower)) {
+      Observe(lower,stopped,count,now,lowerStable_,lowerRaw_,haveLower_);
+      Observe(upper,stopped,count,now,upperStable_,upperRaw_,haveUpper_);
+      previousObservedCount_=count;
+    } else lowerStable_=upperStable_=-1;
+  }
   constexpr double Output() const { return output_; }
   constexpr int Direction() const { return output_>0?1:(output_<0?-1:0); }
   constexpr const char* Status() const { return status_; }
   constexpr bool HasLowerReference() const { return haveLower_; }
   constexpr bool HasStroke() const { return calibratedStroke_>0 || (haveLower_ && haveUpper_ && upperRaw_>lowerRaw_); }
   constexpr double FromBottom(double raw) const { return haveLower_?raw-lowerRaw_:-1; }
+  constexpr double HeightMM(double raw) const { return haveLower_?FromBottom(raw)*lift_config::MM_PER_ENCODER_COUNT:-1; }
   constexpr double StrokeCounts() const { return calibratedStroke_>0?calibratedStroke_:(HasStroke()?upperRaw_-lowerRaw_:-1); }
   constexpr void SetCalibratedStroke(double counts) { if (Finite(counts) && counts>0) calibratedStroke_=counts; }
  private:
@@ -57,6 +61,103 @@ class LiftController {
   const char* status_="Lift stopped";
 };
 
+// Normal Z control, independent of chassis/IMU. Calibration bypasses this ramp.
+class LiftPositionController {
+ public:
+  constexpr void Stop() {
+    active_=reached_=havePosition_=false; output_=ramp_=velocity_=settledFor_=0; blockedJog_=0; status_="Lift stopped";
+  }
+  constexpr void StopAt(double height) {
+    Stop();
+    if (Finite(height)) target_=height<0?0:(height>lift_config::TRAVEL_MM?lift_config::TRAVEL_MM:height);
+  }
+  constexpr bool MoveTo(double target) {
+    if (!Finite(target) || target<0 || target>lift_config::TRAVEL_MM) {
+      Stop(); status_="Lift target outside configured travel"; return false;
+    }
+    if (active_ && target==target_) return true;
+    target_=target; active_=true; reached_=false; settledFor_=0; status_="Moving to lift height";
+    return true;
+  }
+  constexpr void Update(bool allowed,bool referenced,double position,bool upper,bool lower,double dt) {
+    if (!allowed) { Stop(); return; }
+    if (!active_) { output_=ramp_=0; return; }
+    if (!referenced || !Finite(position)) { Stop(); status_="Home lift first: calibrate or jog down"; return; }
+    if (!StepValid(dt)) { Stop(); status_="Invalid lift control interval"; return; }
+    if (upper && lower) { Stop(); status_="Both lift limits pressed"; return; }
+    const double step=dt>lift_config::MAX_CONTROL_STEP_S?lift_config::MAX_CONTROL_STEP_S:dt;
+    if (havePosition_) {
+      const double sample=(position-previousPosition_)/dt;
+      velocity_+=step/(lift_config::VELOCITY_FILTER_S+step)*(sample-velocity_);
+    }
+    previousPosition_=position; havePosition_=true;
+    const double error=target_-position;
+    if (Abs(error)<=lift_config::POSITION_TOLERANCE_MM) {
+      output_=ramp_=0; settledFor_+=step;
+      status_="Lift settling at target";
+      if (settledFor_>=lift_config::POSITION_SETTLE_S) {
+        reached_=true; status_="Lift target reached";
+      }
+      return;
+    }
+    settledFor_=0; reached_=false;
+    if ((error>0 && upper) || (error<0 && lower)) {
+      Stop(); status_=error>0?"Upper limit reached":"Bottom limit reached"; return;
+    }
+    // Velocity feedback damps approach; it never commands travel away from the
+    // target just to brake. No integral or assumed lift dynamic model is used.
+    double desired=lift_config::POSITION_KP*error-lift_config::VELOCITY_KD*velocity_;
+    if (desired*error<0) desired=0;
+    ApplyRamp(desired,step,upper,lower);
+    status_="Moving to lift height";
+  }
+  // Unreferenced manual jogging permits finding bottom without inventing Z=0.
+  constexpr void JogUnreferenced(bool allowed,int direction,bool upper,bool lower,double dt) {
+    active_=reached_=false; havePosition_=false;
+    if (!allowed || !StepValid(dt) || !direction || (upper && lower)) { Stop(); return; }
+    if (blockedJog_!=direction) blockedJog_=0;
+    if ((direction>0 && upper) || (direction<0 && lower)) blockedJog_=direction;
+    if (blockedJog_==direction) {
+      output_=ramp_=0; status_=direction>0?"Upper limit reached":"Bottom limit reached"; return;
+    }
+    const double step=dt>lift_config::MAX_CONTROL_STEP_S?lift_config::MAX_CONTROL_STEP_S:dt;
+    ApplyRamp(direction>0?lift_config::UP_OUTPUT:-lift_config::DOWN_OUTPUT,step,upper,lower);
+    status_="Jogging: find bottom to zero height";
+  }
+  constexpr bool Active() const { return active_; }
+  constexpr bool Reached() const { return reached_; }
+  constexpr double TargetMM() const { return target_; }
+  constexpr double Output() const { return output_; }
+  constexpr const char* Status() const { return status_; }
+ private:
+  static constexpr double Abs(double x) { return x<0?-x:x; }
+  static constexpr bool Finite(double x) { return x==x && x>-1e15 && x<1e15; }
+  static constexpr bool StepValid(double dt) { return Finite(dt) && dt>0 && dt<=0.5; }
+  constexpr void ApplyRamp(double desired,double dt,bool upper,bool lower) {
+    const double cap=desired>=0?lift_config::UP_OUTPUT:lift_config::DOWN_OUTPUT;
+    if (Abs(desired)>cap) desired=desired>0?cap:-cap;
+    if (desired!=0 && Abs(desired)<lift_config::MIN_RUNNING_OUTPUT)
+      desired=desired>0?lift_config::MIN_RUNNING_OUTPUT:-lift_config::MIN_RUNNING_OUTPUT;
+    // Reverse through a true zero; minimum electrical duty must not trap a
+    // decelerating internal ramp at 15% forever.
+    const bool reversing=ramp_*desired<0;
+    const double toward=reversing?0:desired;
+    const double rate=Abs(toward)<Abs(ramp_)?lift_config::OUTPUT_FALL_PER_S:lift_config::OUTPUT_RISE_PER_S;
+    const double change=rate*dt;
+    if (ramp_<toward) ramp_=ramp_+change<toward?ramp_+change:toward;
+    else if (ramp_>toward) ramp_=ramp_-change>toward?ramp_-change:toward;
+    output_=ramp_;
+    if (desired==0 || reversing) {
+      if (Abs(output_)<lift_config::MIN_RUNNING_OUTPUT) output_=0;
+    } else if (output_!=0 && Abs(output_)<lift_config::MIN_RUNNING_OUTPUT)
+      output_=output_>0?lift_config::MIN_RUNNING_OUTPUT:-lift_config::MIN_RUNNING_OUTPUT;
+    if ((upper && output_>0) || (lower && output_<0) || (upper && lower)) output_=ramp_=0;
+  }
+  double target_=lift_config::DEFAULT_HEIGHT_MM,output_=0,ramp_=0,velocity_=0,previousPosition_=0,settledFor_=0;
+  bool active_=false,reached_=false,havePosition_=false;
+  int blockedJog_=0;
+  const char* status_="Lift stopped";
+};
 // Nonblocking full-stroke calibration. Bottom is the repeatable starting end;
 // the initial seek is not a measurement. Every complete up/down leg is counted.
 class LiftStrokeCalibration {
@@ -66,11 +167,11 @@ class LiftStrokeCalibration {
     if (Running() || !Finite(now)) return false;
     for (int i=0;i<lift_config::CALIBRATION_PASSES_PER_DIRECTION;++i) up_[i]=down_[i]=0;
     upCount_=downCount_=0; baseline_=0; initialBottom_=true;
-    Enter(State::SeekBottom,now); status_="Calibration: seeking bottom (not counted)";
+    Enter(State::SeekBottom,now); status_="Seeking bottom (not counted)";
     return true;
   }
   constexpr void Abort() {
-    if (Running()) { state_=State::Stopped; status_="Calibration cancelled; six-pass average not applied"; }
+    if (Running()) { state_=State::Stopped; status_="Lift calibration cancelled"; }
   }
   constexpr void Update(bool allowed,bool upper,bool lower,double raw,double now) {
     if (!Running()) return;
@@ -83,11 +184,11 @@ class LiftStrokeCalibration {
       Fail(settling?"Calibration stopped: endpoint did not settle":"Calibration stopped: limit not reached within travel timeout"); return;
     }
     if (state_==State::SeekBottom && lower) {
-      Enter(State::BottomSettle,now); status_="Calibration: bottom reached, waiting for stopped encoder";
+      Enter(State::BottomSettle,now); status_="Bottom reached; settling encoder";
     } else if (state_==State::Up && upper) {
-      Enter(State::TopSettle,now); status_="Calibration: upper reached, waiting for stopped encoder";
+      Enter(State::TopSettle,now); status_="Upper reached; settling encoder";
     } else if (state_==State::Down && lower) {
-      Enter(State::BottomSettle,now); status_="Calibration: bottom reached, waiting for stopped encoder";
+      Enter(State::BottomSettle,now); status_="Bottom reached; settling encoder";
     } else if (settling) {
       const bool pressed=state_==State::TopSettle?upper:lower;
       if (!pressed) stableSince_=-1;
@@ -98,7 +199,7 @@ class LiftStrokeCalibration {
             const double span=raw-baseline_;
             if (span<=0) { Fail("Calibration stopped: upward encoder delta must be positive"); return; }
             up_[upCount_++]=span; baseline_=raw;
-            Enter(State::Down,now); status_="Calibration: measuring downward pass";
+            Enter(State::Down,now); status_="Downward pass: constant duty";
           } else {
             if (!initialBottom_) {
               const double span=baseline_-raw;
@@ -107,8 +208,8 @@ class LiftStrokeCalibration {
             }
             initialBottom_=false; baseline_=raw;
             if (downCount_==lift_config::CALIBRATION_PASSES_PER_DIRECTION) {
-              state_=State::Done; status_="Calibration complete: mean of three up and three down passes";
-            } else { Enter(State::Up,now); status_="Calibration: measuring upward pass"; }
+              state_=State::Done; status_="Two cycles complete; bottom zero set";
+            } else { Enter(State::Up,now); status_="Upward pass: constant duty"; }
           }
         }
       }
@@ -193,6 +294,15 @@ inline constexpr int LiftTitanPercent(int direction,bool upper,bool lower) {
       (direction>0 && upper) || (direction<0 && lower)) return 0;
   const double duty=direction>0?lift_config::UP_OUTPUT:-lift_config::DOWN_OUTPUT;
   return TitanPercent(duty,std::fabs(duty));
+}
+// Normal position control may request a smaller duty than the direction cap.
+// Calibration still uses LiftTitanPercent's constant configured duty.
+inline constexpr int LiftPositionTitanPercent(double output,bool upper,bool lower) {
+  if (!std::isfinite(output) || output==0 || (upper && lower) ||
+      (output>0 && upper) || (output<0 && lower)) return 0;
+  const double cap=output>0?lift_config::UP_OUTPUT:lift_config::DOWN_OUTPUT;
+  const double magnitude=std::max(std::fabs(output),lift_config::MIN_RUNNING_OUTPUT);
+  return TitanPercent(output>0?magnitude:-magnitude,cap);
 }
 // One electrical boundary for Teleop and Autonomous: preserve true zero,
 // enforce the minimum running duty, then apply wiring polarity. The cap wins:

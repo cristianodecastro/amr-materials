@@ -89,17 +89,30 @@ namespace lift_config {
 static constexpr int TITAN_PORT=3,UPPER_LIMIT_DIO=9,LOWER_LIMIT_DIO=8;
 // Confirmed NO switches: pressing closes signal to ground.
 static constexpr bool UPPER_ACTIVE_LEVEL=false,LOWER_ACTIVE_LEVEL=false;
-// Shared by Teleop, autonomous endpoint tasks and stroke calibration.
+// Maximum normal duties; calibration uses these constant duties directly.
 // Edit duties directly: 0.40 = 40%. PWM is not regulated speed.
 static constexpr double UP_OUTPUT=0.40;
 static constexpr double DOWN_OUTPUT=0.30;
 static_assert(UP_OUTPUT>0 && UP_OUTPUT<=1 && DOWN_OUTPUT>0 && DOWN_OUTPUT<=1,
               "Lift UP_OUTPUT and DOWN_OUTPUT must be above zero and at most 1.0 (100%)");
 static constexpr double ENDPOINT_SETTLE_S=0.10;
-static constexpr int CALIBRATION_PASSES_PER_DIRECTION=3;
+static constexpr int CALIBRATION_PASSES_PER_DIRECTION=2;
 // Calibration-only watchdogs; no time restriction is added to Teleop lifting.
 static constexpr double CALIBRATION_TRAVEL_TIMEOUT_S=60,CALIBRATION_SETTLE_TIMEOUT_S=5;
-static constexpr double MM_PER_ENCODER_COUNT=0; // unknown: enter after mechanism calibration
+// User-measured Z travel; independent of wheel encoders and gear calculations.
+static constexpr double FULL_STROKE_COUNTS=3806,TRAVEL_MM=200;
+static constexpr double DEFAULT_HEIGHT_MM=TRAVEL_MM;
+static constexpr double MM_PER_ENCODER_COUNT=TRAVEL_MM/FULL_STROKE_COUNTS;
+// Normal height controller: output = KP*error - KD*measured vertical speed.
+static constexpr double POSITION_KP=0.012,VELOCITY_KD=0.001;
+static constexpr double POSITION_TOLERANCE_MM=5.0,POSITION_SETTLE_S=0.15;
+static constexpr double MIN_RUNNING_OUTPUT=0.15;
+static constexpr double OUTPUT_RISE_PER_S=0.8,OUTPUT_FALL_PER_S=1.6;
+static constexpr double VELOCITY_FILTER_S=0.08,MAX_CONTROL_STEP_S=0.05;
+static_assert(FULL_STROKE_COUNTS>0 && TRAVEL_MM>0 && MIN_RUNNING_OUTPUT>0 &&
+              DEFAULT_HEIGHT_MM>=0 && DEFAULT_HEIGHT_MM<=TRAVEL_MM &&
+              MIN_RUNNING_OUTPUT<=UP_OUTPUT && MIN_RUNNING_OUTPUT<=DOWN_OUTPUT,
+              "Lift scale must be positive and running floor must fit both duty caps");
 // Confirmed on robot: positive M3 output raises; raw encoder counts increase.
 }
 

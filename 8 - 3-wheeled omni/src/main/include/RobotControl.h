@@ -43,8 +43,9 @@ class Hardware {
   std::string GetDriveStatus() const;
   void StopDrive();
   void StopLift();
-  // All lift tasks request a direction; this boundary resolves configured PWM.
+  // Constant-duty calibration versus variable-PWM normal position control.
   void SetLiftDirection(int direction,bool autonomousCommand);
+  void SetLiftPwm(double output,bool autonomousCommand);
   void SetServoAngle(int servo,double degrees,bool enabled);
   void StopServos();
   double GetLiftEncoderRaw() { return liftEncoder_.GetRaw(); }
@@ -166,7 +167,8 @@ class RobotSubsystem : public frc2::SubsystemBase {
   void EnterAutonomous();
   void StopAll();
   // Explicit endpoint tasks; no height scale or mission sequence is assumed.
-  bool StartAutonomousLift(int direction); // +1 upper, -1 bottom; enabled Auto only
+  bool StartAutonomousLift(int direction); // +1 top height, -1 zero height; enabled Auto only
+  bool SetLiftTargetMM(double heightMM); // shared normal height task; also updates Lift target field
   void StopAutonomousLift();
 
  private:
@@ -207,10 +209,12 @@ class RobotSubsystem : public frc2::SubsystemBase {
   frc::Joystick driver_{localization_config::DRIVER_JOYSTICK_PORT};
   TeleopDriveController teleopDrive_;
   LiftController lift_;
+  LiftPositionController liftPosition_;
   LiftStrokeCalibration liftCalibration_;
   ServoTeleopController servoTeleop_;
-  nt::NetworkTableEntry liftAutoUp_,liftAutoDown_,liftAutoStop_,liftCalibrate_;
-  int autonomousLiftDirection_=0;
+  nt::NetworkTableEntry liftAutoUp_,liftAutoDown_,liftAutoStop_,liftCalibrate_,liftGoHeight_,liftTargetHeight_;
+  int liftManualDirection_=0;
+  std::string liftNotice_;
   bool driverConnected_=false;
   double driverRawX_=0,driverRawY_=0;
   double driverRightX_=0;
