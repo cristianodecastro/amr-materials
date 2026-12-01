@@ -204,13 +204,45 @@ static_assert(LiftPositionTaskGuardsAndEndpointStops(),"Height tasks require zer
 constexpr bool LiftDefaultAndTolerance() {
   LiftPositionController c;
   if (c.TargetMM()!=lift_config::DEFAULT_HEIGHT_MM || c.Active() || c.Output()!=0) return false;
-  c.MoveTo(lift_config::DEFAULT_HEIGHT_MM);
-  c.Update(true,true,lift_config::DEFAULT_HEIGHT_MM-lift_config::POSITION_TOLERANCE_MM,false,false,0.02);
+  const double middle=lift_config::TRAVEL_MM/2;
+  c.MoveTo(middle);
+  c.Update(true,true,middle-lift_config::POSITION_TOLERANCE_MM,false,false,0.02);
   if (c.Output()!=0) return false;
-  c.Update(true,true,lift_config::DEFAULT_HEIGHT_MM-lift_config::POSITION_TOLERANCE_MM-1,false,false,0.02);
+  c.Update(true,true,middle-lift_config::POSITION_TOLERANCE_MM-1,false,false,0.02);
   return c.Output()>0;
 }
-static_assert(LiftDefaultAndTolerance(),"Default upper target is inactive until requested; correction starts only outside the configured height tolerance");
+static_assert(LiftDefaultAndTolerance(),"Default upper target is inactive until requested; intermediate heights use the configured height tolerance");
+constexpr bool LiftEndpointsRequireSwitches() {
+  LiftPositionController c;
+  c.MoveTo(lift_config::TRAVEL_MM);
+  c.Update(true,true,lift_config::TRAVEL_MM,false,false,0.02);
+  if (c.Output()<=0 || c.Reached()) return false; // encoder 200 alone is insufficient
+  c.Update(true,true,lift_config::TRAVEL_MM+5,false,false,0.02);
+  if (c.Output()<0 || c.Reached()) return false; // braking may coast, but never reverse or finish before contact
+  c.Update(true,true,lift_config::TRAVEL_MM-5,true,false,0.02);
+  if (c.Output()!=0) return false;
+  c.Update(true,true,lift_config::TRAVEL_MM-5,false,false,0.02);
+  if (c.Output()!=0 || c.Reached()) return false; // switch bounce cannot restart motor
+  c.Stop(); c.MoveTo(0);
+  c.Update(true,true,-5,false,false,0.02);
+  if (c.Output()>=0 || c.Reached()) return false;
+  c.Update(true,true,5,false,true,0.02);
+  return c.Output()==0;
+}
+static_assert(LiftEndpointsRequireSwitches(),"Physical end targets require the matching switch, preserve direction despite encoder error, and stop on contact");
+constexpr bool LiftUpperHeightReferenceIsContinuous() {
+  LiftController c;
+  c.ObserveEncoder(true,false,true,100,0);
+  c.ObserveEncoder(true,false,true,100,0.2);
+  const double upperRaw=100+lift_config::FULL_STROKE_COUNTS-50;
+  c.ObserveEncoder(true,true,false,upperRaw,0.3);
+  c.ObserveEncoder(true,true,false,upperRaw,0.5);
+  if (c.HeightMM(upperRaw)!=lift_config::TRAVEL_MM) return false;
+  c.ObserveEncoder(false,false,false,upperRaw-10,0.6);
+  const double expected=lift_config::TRAVEL_MM-10*lift_config::MM_PER_ENCODER_COUNT;
+  return c.HeightMM(upperRaw-10)>expected-1e-9 && c.HeightMM(upperRaw-10)<expected+1e-9;
+}
+static_assert(LiftUpperHeightReferenceIsContinuous(),"A stable upper switch defines 200 mm; leaving it preserves a continuous encoder-based height");
 constexpr bool LiftUnreferencedJogLimitLatch() {
   LiftPositionController c;
   c.JogUnreferenced(true,1,false,false,0.02); if (c.Output()<=0) return false;

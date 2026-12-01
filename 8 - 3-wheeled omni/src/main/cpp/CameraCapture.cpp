@@ -48,14 +48,17 @@ void CameraCapture::Start() {
     std::lock_guard<std::mutex> lock(mutex_); return cameraActive_;
   }).WithPosition(7,0).WithSize(1,1);
   tab.AddString("Last saved file",[this] {
-    std::lock_guard<std::mutex> lock(mutex_); return lastFile_;
-  }).WithPosition(0,1).WithSize(5,1);
-  tab.AddNumber("Photos saved this run",[this] {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (lastFile_.empty()) return std::string("--");
+    const auto separator=lastFile_.find_last_of("/\\");
+    return separator==std::string::npos?lastFile_:lastFile_.substr(separator+1);
+  }).WithPosition(4,1).WithSize(4,1);
+  tab.AddNumber("Photos saved",[this] {
     std::lock_guard<std::mutex> lock(mutex_); return static_cast<double>(saved_);
-  }).WithPosition(5,1).WithSize(1,1);
+  }).WithPosition(4,2).WithSize(2,1);
   tab.AddString("Image size",[this] {
     std::lock_guard<std::mutex> lock(mutex_); return lastSize_;
-  }).WithPosition(6,1).WithSize(2,1);
+  }).WithPosition(6,2).WithSize(2,1);
   try {
     // No automatic raw-camera stream: dashboard viewers cannot keep USB on.
     camera_=cs::UsbCamera("Photo camera",camera_config::DEVICE);
@@ -69,7 +72,7 @@ void CameraCapture::Start() {
         camera_config::WIDTH,camera_config::HEIGHT);
     lastPhoto_.SetFPS(camera_config::PREVIEW_FPS);
     tab.Add("Last captured photo",lastPhoto_).WithWidget(frc::BuiltInWidgets::kCameraStream)
-        .WithPosition(0,2).WithSize(8,3);
+        .WithPosition(0,1).WithSize(4,3);
     preview_=cv::Mat(camera_config::HEIGHT,camera_config::WIDTH,CV_8UC3,cv::Scalar(32,32,32));
     cv::putText(preview_,"Press Take photo",cv::Point(40,camera_config::HEIGHT/2),
         cv::FONT_HERSHEY_SIMPLEX,1.0,cv::Scalar(255,255,255),2);

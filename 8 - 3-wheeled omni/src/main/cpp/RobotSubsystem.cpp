@@ -11,6 +11,30 @@
 #include <sstream>
 #include <iomanip>
 
+namespace {
+// Presentation only: keep readable precision without changing control samples.
+std::string DisplayNumber(double value,int decimals=1) {
+  if (!std::isfinite(value)) return "--";
+  std::ostringstream out;
+  out<<std::fixed<<std::setprecision(decimals)<<value;
+  return out.str();
+}
+std::string DisplayPose(const RobotPose& pose) {
+  return "X="+DisplayNumber(pose.x_MM,0)+" Y="+DisplayNumber(pose.y_MM,0)+
+      " H="+DisplayNumber(pose.headingRad*180/robot_geometry::PI,1);
+}
+std::string DisplayWallInput(double value) {
+  // Keep the former std::to_string precision in editable inputs; only remove
+  // redundant trailing zeros so preset wall coordinates fit their text tiles.
+  std::string text=std::to_string(value);
+  if (text.find('.')!=std::string::npos) {
+    while (!text.empty() && text.back()=='0') text.pop_back();
+    if (!text.empty() && text.back()=='.') text.pop_back();
+  }
+  return text;
+}
+}
+
 RobotSubsystem::RobotSubsystem() {
   // CobraCheck starts with the exact user-supplied RobotConfig references.
   // Deliberately do not read a saved calibration file or accept recaptures.
@@ -388,173 +412,151 @@ void RobotSubsystem::UpdateSonarPoll(double now) {
 }
 // One task per tab, all within an eight-column, five-row laptop grid.
 // Short labels and small numeric/boolean tiles fit the laptop without scrolling.
+// All task panels fit an eight-column, four-row grid. Short read-only values
+// use explicit display precision; editable entries retain their original types.
 void RobotSubsystem::InitializeLiftDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Lift");
-  tab.AddString("Lift status",[this] {
-    std::ostringstream out;
-    out<<"P8-r46 U"<<std::round(lift_config::UP_OUTPUT*100)<<"/D"<<std::round(lift_config::DOWN_OUTPUT*100)<<"% | ";
-    out<<(liftNotice_.empty()?liftPosition_.Status():liftNotice_);
-    return out.str();
+  tab.AddString("Lift status P8-r48",[this] {
+    return liftNotice_.empty()?std::string(liftPosition_.Status()):liftNotice_;
   }).WithPosition(0,0).WithSize(4,1);
-  tab.AddString("Calibration status",[this] { return std::string(liftCalibration_.Status()); })
+  tab.AddString("Calibration",[this] { return std::string(liftCalibration_.Status()); })
       .WithPosition(4,0).WithSize(4,1);
-  tab.AddNumber("Height mm",[this] { return lift_.HeightMM(hardware_.GetLiftEncoderRaw()); })
-      .WithPosition(0,1).WithSize(2,1);
-  liftTargetHeight_=tab.Add("Target height mm",lift_config::DEFAULT_HEIGHT_MM).WithPosition(2,1).WithSize(2,1).GetEntry();
-  tab.AddNumber("Height error mm",[this] {
-    return lift_.HasLowerReference()?liftPosition_.TargetMM()-lift_.HeightMM(hardware_.GetLiftEncoderRaw()):0;
+  tab.AddString("Height mm",[this] {
+    return lift_.HasLowerReference()?DisplayNumber(lift_.HeightMM(hardware_.GetLiftEncoderRaw())):std::string("--");
+  }).WithPosition(0,1).WithSize(2,1);
+  liftTargetHeight_=tab.Add("Target mm",lift_config::DEFAULT_HEIGHT_MM).WithPosition(2,1).WithSize(2,1).GetEntry();
+  tab.AddString("Error mm",[this] {
+    return lift_.HasLowerReference()?DisplayNumber(liftPosition_.TargetMM()-lift_.HeightMM(hardware_.GetLiftEncoderRaw())):std::string("--");
   }).WithPosition(4,1).WithSize(2,1);
-  tab.AddNumber("M3 PWM %",[this] { return std::round(hardware_.GetLiftCommand()*100); }).WithPosition(6,1).WithSize(2,1);
+  tab.AddString("M3 PWM %",[this] { return DisplayNumber(hardware_.GetLiftCommand()*100,0); })
+      .WithPosition(6,1).WithSize(2,1);
   liftGoHeight_=tab.Add("Go to height",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
       .WithPosition(0,2).WithSize(2,1).GetEntry();
   liftCalibrate_=tab.Add("Calibrate lift",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
       .WithPosition(2,2).WithSize(2,1).GetEntry();
   liftAutoStop_=tab.Add("Stop lift",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
       .WithPosition(4,2).WithSize(2,1).GetEntry();
-  tab.AddBoolean("Bottom zero known",[this] { return lift_.HasLowerReference(); }).WithPosition(6,2).WithSize(1,1);
+  tab.AddBoolean("Zero known",[this] { return lift_.HasLowerReference(); }).WithPosition(6,2).WithSize(1,1);
   tab.AddBoolean("At height",[this] { return liftPosition_.Reached(); }).WithPosition(7,2).WithSize(1,1);
-  tab.AddBoolean("Upper (9)",[this] { return hardware_.LiftUpperPressed(); }).WithPosition(0,3).WithSize(1,1);
-  tab.AddBoolean("Bottom (8)",[this] { return hardware_.LiftLowerPressed(); }).WithPosition(1,3).WithSize(1,1);
-  tab.AddNumber("M3 encoder counts",[this] { return hardware_.GetLiftEncoderRaw(); }).WithPosition(2,3).WithSize(2,1);
-  tab.AddString("Warm-up passes",[this] {
+  tab.AddBoolean("Upper",[this] { return hardware_.LiftUpperPressed(); }).WithPosition(0,3).WithSize(1,1);
+  tab.AddBoolean("Bottom",[this] { return hardware_.LiftLowerPressed(); }).WithPosition(1,3).WithSize(1,1);
+  liftAutoDown_=tab.Add("Go 0",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
+      .WithPosition(2,3).WithSize(1,1).GetEntry();
+  liftAutoUp_=tab.Add("Go top",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
+      .WithPosition(3,3).WithSize(1,1).GetEntry();
+  tab.AddString("M3 counts",[this] { return DisplayNumber(hardware_.GetLiftEncoderRaw(),0); })
+      .WithPosition(4,3).WithSize(2,1);
+  tab.AddString("Calibration passes",[this] {
     return std::to_string(liftCalibration_.UpCount()+liftCalibration_.DownCount())+" / "+
         std::to_string(2*lift_config::CALIBRATION_PASSES_PER_DIRECTION);
-  }).WithPosition(4,3).WithSize(2,1);
-  tab.AddNumber("Measured stroke counts",[this] { return lift_.StrokeCounts(); }).WithPosition(6,3).WithSize(2,1);
-  liftAutoDown_=tab.Add("Go to 0 mm",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
-      .WithPosition(0,4).WithSize(2,1).GetEntry();
-  liftAutoUp_=tab.Add("Go to top height",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
-      .WithPosition(2,4).WithSize(2,1).GetEntry();
-  tab.AddString("Scale",[] {
-    std::ostringstream out; out<<lift_config::FULL_STROKE_COUNTS<<" counts / "<<lift_config::TRAVEL_MM<<" mm; bottom = 0";
-    return out.str();
-  }).WithPosition(4,4).WithSize(2,1);
-  tab.AddBoolean("Enabled",[] { return frc::DriverStation::GetInstance().IsDSAttached() && frc::RobotState::IsEnabled() &&
-      !frc::RobotState::IsTest(); }).WithPosition(6,4).WithSize(1,1);
-  tab.AddBoolean("Calibrated",[this] { return liftCalibration_.Complete(); }).WithPosition(7,4).WithSize(1,1);
+  }).WithPosition(6,3).WithSize(2,1);
   liftAutoUp_.SetBoolean(false); liftAutoDown_.SetBoolean(false); liftAutoStop_.SetBoolean(false);
   liftCalibrate_.SetBoolean(false); liftGoHeight_.SetBoolean(false);
 }
 void RobotSubsystem::InitializeServoDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Servos");
-  tab.AddString("Controls",[] { return std::string("Teleop only. Triangle: 0/180 deg (Flex 10). L1: +15 / R1: -15 deg (Flex 11). Release buttons after enabling."); })
-      .WithPosition(0,0).WithSize(8,1);
-  tab.AddNumber("Flex 10 target deg",[this] { return servoTeleop_.TargetDegrees(1); }).WithPosition(0,1).WithSize(3,1);
-  tab.AddBoolean("Flex 10 PWM enabled",[this] { return servoTeleop_.OutputEnabled(1); }).WithPosition(3,1).WithSize(1,1);
-  tab.AddNumber("Flex 11 target deg",[this] { return servoTeleop_.TargetDegrees(0); }).WithPosition(4,1).WithSize(3,1);
-  tab.AddBoolean("Flex 11 PWM enabled",[this] { return servoTeleop_.OutputEnabled(0); }).WithPosition(7,1).WithSize(1,1);
+  tab.AddString("Triangle deg",[this] { return DisplayNumber(servoTeleop_.TargetDegrees(1),0); })
+      .WithPosition(0,0).WithSize(2,1);
+  tab.AddBoolean("Flex10 active",[this] { return servoTeleop_.OutputEnabled(1); }).WithPosition(2,0).WithSize(1,1);
+  tab.AddString("L1+15 R1-15 deg",[this] { return DisplayNumber(servoTeleop_.TargetDegrees(0),0); })
+      .WithPosition(3,0).WithSize(2,1);
+  tab.AddBoolean("Flex11 active",[this] { return servoTeleop_.OutputEnabled(0); }).WithPosition(5,0).WithSize(1,1);
 }
 void RobotSubsystem::InitializeMotionDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Motion");
-  tab.AddString("Motion status",[this] {
-    // Visible revision distinguishes this executable from stale robot/UI data.
-    const std::string revision="P8-r46 MVP | ";
-    if (hardware_.HasDriveFault()) return revision+hardware_.GetDriveStatus();
-    if (frc::RobotState::IsAutonomous()) return revision+"Autonomous drive diagnostics";
-    return revision+teleopDrive_.GetStatus();
+  tab.AddString("Drive status P8-r48",[this] {
+    if (hardware_.HasDriveFault()) return hardware_.GetDriveStatus();
+    if (frc::RobotState::IsAutonomous()) return std::string("Autonomous drive");
+    return std::string(teleopDrive_.GetStatus());
   }).WithPosition(0,0).WithSize(4,1);
   tab.AddBoolean("Enabled",[] { return frc::RobotState::IsEnabled(); }).WithPosition(4,0).WithSize(1,1);
-  tab.AddBoolean("Controller",[this] { return driverConnected_; }).WithPosition(5,0).WithSize(1,1);
-  tab.AddBoolean("Odometry",[this] { return localization_.IsHealthy(); }).WithPosition(6,0).WithSize(1,1);
-  tab.AddBoolean("IMU ready",[this] { return hardware_.IsImuReady(); })
-      .WithPosition(7,0).WithSize(1,1);
-  tab.AddNumber("X (mm)",[this] { return localization_.GetPose().x_MM; }).WithPosition(0,1).WithSize(2,1);
-  tab.AddNumber("Y (mm)",[this] { return localization_.GetPose().y_MM; }).WithPosition(2,1).WithSize(2,1);
-  tab.AddNumber("Heading N=0 deg",[this] { return localization_.GetPose().headingRad*180/robot_geometry::PI; })
-      .WithPosition(4,1).WithSize(2,1);
-  tab.AddString("Yaw raw / ref / drift deg",[this] {
-    std::ostringstream text;
-    text<<std::fixed<<std::setprecision(2)<<hardware_.GetYawDegrees()<<" / "<<localization_.HeadingOffsetDegrees()
-        <<" / "<<localization_.YawDriftCorrectionDegrees();
-    return text.str();
-  }).WithPosition(6,1).WithSize(2,1);
+  tab.AddBoolean("Gamepad",[this] { return driverConnected_; }).WithPosition(5,0).WithSize(1,1);
+  tab.AddBoolean("IMU ready",[this] { return hardware_.IsImuReady(); }).WithPosition(6,0).WithSize(1,1);
+  tab.AddBoolean("Odometry",[this] { return localization_.IsHealthy(); }).WithPosition(7,0).WithSize(1,1);
+  tab.AddString("Position X,Y mm",[this] {
+    const auto& pose=localization_.GetPose();
+    return DisplayNumber(pose.x_MM,0)+" / "+DisplayNumber(pose.y_MM,0);
+  }).WithPosition(0,1).WithSize(2,1);
+  tab.AddString("Heading N=0 deg",[this] { return DisplayNumber(localization_.GetPose().headingRad*180/robot_geometry::PI); })
+      .WithPosition(0,2).WithSize(2,1);
+  tab.AddString("Yaw raw,ref,drift deg",[this] {
+    return DisplayNumber(hardware_.GetYawDegrees())+" / "+DisplayNumber(localization_.HeadingOffsetDegrees())+
+        " / "+DisplayNumber(localization_.YawDriftCorrectionDegrees());
+  }).WithPosition(0,3).WithSize(2,1);
   for (int i=0;i<localization_config::WHEEL_COUNT;++i) {
-    const int y=i+2;
     const std::string port="M"+std::to_string(localization_config::WHEEL_TITAN_PORT[i]);
-    tab.AddNumber(std::string(localization_config::WHEEL_NAME[i])+" "+port+" counts",[this,i] { return hardware_.GetWheelEncoderRaw(i); })
-        .WithPosition(0,y).WithSize(4,1);
-    tab.AddNumber(port+" mm/s",[this,i] { return hardware_.GetWheelMeasuredMMps(i); })
-        .WithPosition(4,y).WithSize(2,1);
-    // Signed WHOLE percentage actually encoded for Titan, not a speed setpoint.
-    tab.AddNumber(port+" PWM %",[this,i] { return std::round(hardware_.GetWheelCommand(i)*100); })
-        .WithPosition(6,y).WithSize(2,1);
+    tab.AddString(port+" counts",[this,i] { return DisplayNumber(hardware_.GetWheelEncoderRaw(i),0); })
+        .WithPosition(2+2*i,1).WithSize(2,1);
+    tab.AddString(port+" mmps",[this,i] { return DisplayNumber(hardware_.GetWheelMeasuredMMps(i)); })
+        .WithPosition(2+2*i,2).WithSize(2,1);
+    tab.AddString(port+" PWM %",[this,i] { return DisplayNumber(hardware_.GetWheelCommand(i)*100,0); })
+        .WithPosition(2+2*i,3).WithSize(2,1);
   }
 }
 void RobotSubsystem::InitializeSensingDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Sensing");
   for (int i=0;i<localization_config::SONAR_COUNT;++i) {
     const std::string name=std::string(localization_config::SONARS[i].name);
-    tab.AddNumber(name+" sonar mm",[this,i] { return sonarRanges_MM_[i]; })
-        .WithPosition(i*3,0).WithSize(2,1);
-    tab.AddBoolean(name+" valid",[this,i] { return sonarRangeValid_[i]; })
-        .WithPosition(i*3+2,0).WithSize(1,1);
+    tab.AddString(name+" sonar mm",[this,i] {
+      return sonarRangeValid_[i]?DisplayNumber(sonarRanges_MM_[i]):std::string("--");
+    }).WithPosition(i*3,0).WithSize(2,1);
+    tab.AddBoolean(name+" valid",[this,i] { return sonarRangeValid_[i]; }).WithPosition(i*3+2,0).WithSize(1,1);
   }
   tab.AddBoolean("Cobra I2C",[this] { return line_.communicationValid; }).WithPosition(6,0).WithSize(1,1);
-  tab.AddBoolean("Cal. fixed",[this] { return cobraCheck_.Ready(); }).WithPosition(7,0).WithSize(1,1);
+  tab.AddBoolean("Cobra ready",[this] { return cobraCheck_.Ready(); }).WithPosition(7,0).WithSize(1,1);
   for (int i=0;i<localization_config::IR_COUNT;++i) {
     const std::string name=i==0?"Left IR":"Right IR";
-    tab.AddNumber(name+" mm",[this,i] {
+    tab.AddString(name+" mm",[this,i] {
       const bool fresh=lastSensorTime_>=0 &&
           frc::Timer::GetFPGATimestamp()-lastSensorTime_<=localization_config::SENSOR_STALE_S;
-      return fresh && irReading_[i].valid?irReading_[i].distanceMM:-1;
-    }).WithPosition(i*4,1).WithSize(2,1);
+      return fresh && irReading_[i].valid?DisplayNumber(irReading_[i].distanceMM):std::string("--");
+    }).WithPosition(i*3,1).WithSize(2,1);
     tab.AddBoolean(name+" valid",[this,i] {
       return irReading_[i].valid && lastSensorTime_>=0 &&
           frc::Timer::GetFPGATimestamp()-lastSensorTime_<=localization_config::SENSOR_STALE_S;
-    }).WithPosition(i*4+2,1).WithSize(1,1);
-    tab.AddNumber(name+" V",[this,i] {
-      return lastSensorTime_>=0 &&
-          frc::Timer::GetFPGATimestamp()-lastSensorTime_<=localization_config::SENSOR_STALE_S?
-          irReading_[i].voltage:-1;
-    }).WithPosition(i*4+3,1).WithSize(1,1);
+    }).WithPosition(i*3+2,1).WithSize(1,1);
   }
+  tab.AddBoolean("IMU ready",[this] { return hardware_.IsImuReady(); }).WithPosition(6,1).WithSize(1,1);
   for (int i=0;i<4;++i) {
-    const std::string channel="CH"+std::to_string(i);
-    tab.AddNumber("Cobra "+channel+" V",[this,i] { return line_.volts[i]; })
-        .WithPosition(i*2,2).WithSize(2,1);
-    tab.AddBoolean(channel+" valid",[this,i] { return cobraCheck_.ChannelReadingValid(i); })
-        .WithPosition(i*2,3).WithSize(1,1);
-    tab.AddBoolean(channel+" black",[this,i] { return cobraCheck_.IsBlack(i); })
-        .WithPosition(i*2+1,3).WithSize(1,1);
+    tab.AddString("Cobra CH"+std::to_string(i)+" V + tape",[this,i] {
+      if (!line_.communicationValid || !cobraCheck_.ChannelReadingValid(i)) return std::string("-- / invalid");
+      if (!cobraCheck_.Ready() || !cobraCheck_.VoltagesValid()) return DisplayNumber(line_.volts[i],3)+" / unknown";
+      return DisplayNumber(line_.volts[i],3)+(cobraCheck_.IsBlack(i)?" / black":" / white");
+    }).WithPosition(i*2,2).WithSize(2,1);
   }
-  tab.AddString("Sensing status",[this] {
-    return std::string("All sensors live; fixed Cobra calibration | ")+cobraCheck_.Status();
-  }).WithPosition(0,4).WithSize(4,1);
+  tab.AddString("Cobra status",[this] { return cobraCheck_.Status(); }).WithPosition(0,3).WithSize(4,1);
   tab.AddString("Gyro status",[this] {
     return hardware_.GetImuStatus()+(localization_.IsHeadingHeld()?" | stationary correction":"");
-  }).WithPosition(4,4).WithSize(4,1);
+  }).WithPosition(4,3).WithSize(4,1);
 }
-
 void RobotSubsystem::InitializeTapeDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Tape test");
-  tab.AddString("Tape status",[this] {
-    return std::string("P8-r46 MVP | ")+(!navigationSelected_ && !routineNotice_.empty()?routineNotice_:tapeRoutine_.GetStatus());
+  tab.AddString("Tape status P8-r48",[this] {
+    return !navigationSelected_ && !routineNotice_.empty()?routineNotice_:std::string(tapeRoutine_.GetStatus());
   }).WithPosition(0,0).WithSize(6,1);
   stopTape_=tab.Add("Stop tape",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
       .WithPosition(6,0).WithSize(2,1).GetEntry();
-  startTapeLeft_=tab.Add("Tape from left",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
+  startTapeLeft_=tab.Add("From left",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
       .WithPosition(0,1).WithSize(2,1).GetEntry();
-  startTapeRight_=tab.Add("Tape from right",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
+  startTapeRight_=tab.Add("From right",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
       .WithPosition(2,1).WithSize(2,1).GetEntry();
-  tab.AddBoolean("Enabled",[] { return frc::RobotState::IsEnabled(); }).WithPosition(4,1).WithSize(1,1);
+  tab.AddBoolean("Auto enabled",[] { return frc::RobotState::IsEnabled() && frc::RobotState::IsAutonomous(); })
+      .WithPosition(4,1).WithSize(1,1);
   tab.AddBoolean("Cobra ready",[this] { return cobraCheck_.Ready(); }).WithPosition(5,1).WithSize(1,1);
-  tab.AddNumber("Scan travel mm",[this] { return tapeRoutine_.GetScanTravelMM(); }).WithPosition(6,1).WithSize(2,1);
-  tab.AddNumber("X mm",[this] { return localization_.GetPose().x_MM; }).WithPosition(0,2).WithSize(3,1);
-  tab.AddNumber("Y mm",[this] { return localization_.GetPose().y_MM; }).WithPosition(3,2).WithSize(3,1);
-  tab.AddNumber("Heading deg",[this] { return localization_.GetPose().headingRad*180/robot_geometry::PI; })
-      .WithPosition(6,2).WithSize(2,1);
-  for (int i=0;i<4;++i)
-    tab.AddNumber("CH"+std::to_string(i)+" V",[this,i] { return line_.volts[i]; }).WithPosition(2*i,3).WithSize(2,1);
-  tab.AddNumber("Rear sonar mm",[this] { return sonarRanges_MM_[1]; }).WithPosition(0,4).WithSize(2,1);
-  tab.AddNumber("Left IR mm",[this] { return irReading_[0].valid?irReading_[0].distanceMM:-1; })
-      .WithPosition(2,4).WithSize(2,1);
-  tab.AddNumber("CH1 - CH2 V",[this] { return cobraCheck_.VoltagesValid()?line_.volts[1]-line_.volts[2]:-1; })
-      .WithPosition(4,4).WithSize(2,1);
-  tab.AddString("Tape instructions",[] { return std::string("Enable Auto; choose side."); })
-      .WithPosition(6,4).WithSize(2,1);
+  tab.AddString("Scan mm",[this] { return DisplayNumber(tapeRoutine_.GetScanTravelMM()); }).WithPosition(6,1).WithSize(2,1);
+  tab.AddString("Pose mm,deg",[this] { return DisplayPose(localization_.GetPose()); })
+      .WithPosition(0,2).WithSize(4,1);
+  tab.AddString("CH1 V",[this] { return DisplayNumber(line_.volts[1],3); }).WithPosition(4,2).WithSize(2,1);
+  tab.AddString("CH2 V",[this] { return DisplayNumber(line_.volts[2],3); }).WithPosition(6,2).WithSize(2,1);
+  tab.AddString("Rear sonar mm",[this] { return sonarRangeValid_[1]?DisplayNumber(sonarRanges_MM_[1]):std::string("--"); })
+      .WithPosition(0,3).WithSize(2,1);
+  tab.AddString("Left IR mm",[this] { return irReading_[0].valid?DisplayNumber(irReading_[0].distanceMM):std::string("--"); })
+      .WithPosition(2,3).WithSize(2,1);
+  tab.AddString("CH1 - CH2 V",[this] {
+    return cobraCheck_.VoltagesValid()?DisplayNumber(line_.volts[1]-line_.volts[2],3):std::string("--");
+  }).WithPosition(4,3).WithSize(2,1);
   startTapeLeft_.SetBoolean(false); startTapeRight_.SetBoolean(false); stopTape_.SetBoolean(false);
 }
-
 void RobotSubsystem::UpdateStartingAreaSelection() {
   // Freeze selection during driving. A waiting reference can be replaced with
   // another area; Initialize must then be pressed for the newly loaded fields.
@@ -563,25 +565,29 @@ void RobotSubsystem::UpdateStartingAreaSelection() {
   if (selected<0 || selected>navigation_config::GOAL_COUNT || selected==selectedStartingArea_) return;
   navigation_.Enter(); initializedSource_=-1; selectedStartingArea_=selected;
   if (selected==navigation_config::GOAL_COUNT) return; // keep fields for manual editing
-  initialX_.SetString(std::to_string(navigation_config::STARTING_WALLS[selected][0]));
-  initialY_.SetString(std::to_string(navigation_config::STARTING_WALLS[selected][1]));
+  initialX_.SetString(DisplayWallInput(navigation_config::STARTING_WALLS[selected][0]));
+  initialY_.SetString(DisplayWallInput(navigation_config::STARTING_WALLS[selected][1]));
 }
 
 void RobotSubsystem::InitializeNavigationDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Navigation");
-  tab.AddString("Navigation / reference status",[this] {
+  tab.AddString("Navigation status P8-r48",[this] {
     const bool reference=navigation_.GetState()==GoalNavigationRoutine::State::Reference || !navigation_.HasReference();
-    std::string status=std::string("P8-r46 MVP | ")+(navigationSelected_ && !routineNotice_.empty()?routineNotice_:
-        (reference?navigation_.InitializationStatus():navigation_.Status()));
+    std::string status=navigationSelected_ && !routineNotice_.empty()?routineNotice_:
+        (reference?navigation_.InitializationStatus():navigation_.Status());
+    if (!frc::RobotState::IsEnabled()) status="Disabled | "+status;
     if (navigation_.HasReference()) status+=" | from "+std::string(selectedSource_<navigation_config::GOAL_COUNT?
         navigation_config::GOALS[selectedSource_].name:"Current pose");
     return status;
-  }).WithPosition(0,0).WithSize(6,1);
-  stopNavigation_=tab.Add("Stop",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
-      .WithPosition(6,0).WithSize(2,1).GetEntry();
+  }).WithPosition(0,0).WithSize(5,1);
+  tab.AddString("X,Y mm; H deg; Left mm",[this] {
+    const auto pose=navigation_.HasReference()?navigation_.ControlPose():localization_.GetPose();
+    return DisplayNumber(pose.x_MM,0)+","+DisplayNumber(pose.y_MM,0)+" / "+
+        DisplayNumber(localization_.GetPose().headingRad*180/robot_geometry::PI)+" / "+DisplayNumber(navigation_.RemainingMM(),0);
+  }).WithPosition(5,0).WithSize(3,1);
   for (int i=0;i<navigation_config::GOAL_COUNT;++i) {
     const auto& preset=navigation_config::GOALS[i];
-    goalSettings_.push_back({preset.xMM,preset.yMM,preset.headingDeg});
+    goalSettings_.push_back({preset.xMM,preset.yMM, preset.headingDeg});
     if (i==0) goalChooser_.SetDefaultOption(preset.name,i); else goalChooser_.AddOption(preset.name,i);
     if (i==navigation_config::START) startingAreaChooser_.SetDefaultOption(preset.name,i);
     else startingAreaChooser_.AddOption(preset.name,i);
@@ -595,42 +601,35 @@ void RobotSubsystem::InitializeNavigationDashboard() {
     for (int goal=0;goal<navigation_config::GOAL_COUNT;++goal)
       routeSettings_[source*count+goal]=GoalNavigationRoutine::DefaultIntermediates(source,goal);
 
-  tab.Add("Starting area",startingAreaChooser_).WithWidget(frc::BuiltInWidgets::kComboBoxChooser)
+  tab.Add("Start area",startingAreaChooser_).WithWidget(frc::BuiltInWidgets::kComboBoxChooser)
       .WithPosition(0,1).WithSize(2,1);
-  initialX_=tab.Add("Wall X mm or -",wpi::Twine("-"))
+  initialX_=tab.Add("Wall X mm(-)",wpi::Twine("-"))
       .WithWidget(frc::BuiltInWidgets::kTextView).WithPosition(2,1).WithSize(1,1).GetEntry();
-  initialY_=tab.Add("Wall Y mm or -",wpi::Twine("-"))
+  initialY_=tab.Add("Wall Y mm(-)",wpi::Twine("-"))
       .WithWidget(frc::BuiltInWidgets::kTextView).WithPosition(3,1).WithSize(1,1).GetEntry();
-  initialHeading_=tab.Add("Start heading deg or -",wpi::Twine("-"))
+  initialHeading_=tab.Add("Start deg(-)",wpi::Twine("-"))
       .WithWidget(frc::BuiltInWidgets::kTextView).WithPosition(4,1).WithSize(1,1).GetEntry();
-  initializePose_=tab.Add("Initialize pose",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
+  initializePose_=tab.Add("Initialize",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
       .WithPosition(5,1).WithSize(2,1).GetEntry();
   tab.AddBoolean("Referenced",[this] { return navigation_.HasReference(); }).WithPosition(7,1).WithSize(1,1);
 
-  tab.Add("Saved goal",goalChooser_).WithWidget(frc::BuiltInWidgets::kComboBoxChooser)
+  tab.Add("Goal",goalChooser_).WithWidget(frc::BuiltInWidgets::kComboBoxChooser)
       .WithPosition(0,2).WithSize(2,1);
-  goalX_=tab.Add("Goal X mm",navigation_config::DEFAULT_GOAL_X_MM).WithPosition(2,2).WithSize(1,1).GetEntry();
-  goalY_=tab.Add("Goal Y mm",navigation_config::DEFAULT_GOAL_Y_MM).WithPosition(3,2).WithSize(1,1).GetEntry();
-  goalHeading_=tab.Add("Goal heading deg",navigation_config::DEFAULT_GOAL_HEADING_DEG).WithPosition(4,2).WithSize(1,1).GetEntry();
-  goToGoal_=tab.Add("Go to goal",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
-      .WithPosition(5,2).WithSize(2,1).GetEntry();
-  tab.AddBoolean("Enabled",[] { return frc::RobotState::IsEnabled(); }).WithPosition(7,2).WithSize(1,1);
+  goalX_=tab.Add("Goal X mm",navigation_config::DEFAULT_GOAL_X_MM).WithPosition(2,2).WithSize(2,1).GetEntry();
+  goalY_=tab.Add("Goal Y mm",navigation_config::DEFAULT_GOAL_Y_MM).WithPosition(4,2).WithSize(2,1).GetEntry();
+  goalHeading_=tab.Add("Goal deg",navigation_config::DEFAULT_GOAL_HEADING_DEG).WithPosition(6,2).WithSize(2,1).GetEntry();
 
-  tab.AddNumber("X mm",[this] { return navigation_.HasReference()?navigation_.ControlPose().x_MM:localization_.GetPose().x_MM; })
-      .WithPosition(0,3).WithSize(2,1);
-  tab.AddNumber("Y mm",[this] { return navigation_.HasReference()?navigation_.ControlPose().y_MM:localization_.GetPose().y_MM; })
-      .WithPosition(2,3).WithSize(2,1);
-  tab.AddNumber("Heading deg",[this] { return localization_.GetPose().headingRad*180/robot_geometry::PI; })
-      .WithPosition(4,3).WithSize(2,1);
-  tab.AddNumber("Remaining mm",[this] { return navigation_.RemainingMM(); }).WithPosition(6,3).WithSize(2,1);
-  intermediatePoses_=tab.Add("Guides x,y,deg; ... (enable override to edit)",wpi::Twine(""))
-      .WithWidget(frc::BuiltInWidgets::kTextView).WithPosition(0,4).WithSize(6,1).GetEntry();
-  useEditedRoute_=tab.Add("Use edited route",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
-      .WithPosition(6,4).WithSize(2,1).GetEntry();
+  intermediatePoses_=tab.Add("Guides x,y,deg; ...",wpi::Twine(""))
+      .WithWidget(frc::BuiltInWidgets::kTextView).WithPosition(0,3).WithSize(4,1).GetEntry();
+  useEditedRoute_=tab.Add("Edit route",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
+      .WithPosition(4,3).WithSize(1,1).GetEntry();
+  goToGoal_=tab.Add("Go to goal",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
+      .WithPosition(5,3).WithSize(2,1).GetEntry();
+  stopNavigation_=tab.Add("Stop",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
+      .WithPosition(7,3).WithSize(1,1).GetEntry();
   UpdateStartingAreaSelection(); UpdateGoalSelection();
   initializePose_.SetBoolean(false); goToGoal_.SetBoolean(false); stopNavigation_.SetBoolean(false);
 }
-
 void RobotSubsystem::UpdateGoalSelection() {
   if (goalSettings_.empty()) return;
   const int count=static_cast<int>(goalSettings_.size());

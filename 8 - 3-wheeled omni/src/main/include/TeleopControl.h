@@ -34,8 +34,8 @@ class LiftController {
   }
   constexpr void ObserveEncoder(bool stopped,bool upper,bool lower,double count,double now) {
     if (Finite(count) && Finite(now) && !(upper && lower)) {
-      Observe(lower,stopped,count,now,lowerStable_,lowerRaw_,haveLower_);
-      Observe(upper,stopped,count,now,upperStable_,upperRaw_,haveUpper_);
+      if (Observe(lower,stopped,count,now,lowerStable_,lowerRaw_,haveLower_)) upperAnchor_=false;
+      if (Observe(upper,stopped,count,now,upperStable_,upperRaw_,haveUpper_)) upperAnchor_=true;
       previousObservedCount_=count;
     } else lowerStable_=upperStable_=-1;
   }
@@ -45,19 +45,27 @@ class LiftController {
   constexpr bool HasLowerReference() const { return haveLower_; }
   constexpr bool HasStroke() const { return calibratedStroke_>0 || (haveLower_ && haveUpper_ && upperRaw_>lowerRaw_); }
   constexpr double FromBottom(double raw) const { return haveLower_?raw-lowerRaw_:-1; }
-  constexpr double HeightMM(double raw) const { return haveLower_?FromBottom(raw)*lift_config::MM_PER_ENCODER_COUNT:-1; }
+  constexpr double HeightMM(double raw) const {
+    if (!haveLower_) return -1;
+    // Each real endpoint reanchors height; the configured mm/count slope stays
+    // fixed. Moving away from top remains continuous instead of snapping back
+    // to a bottom-only estimate after the upper switch releases.
+    return upperAnchor_?lift_config::TRAVEL_MM+(raw-upperRaw_)*lift_config::MM_PER_ENCODER_COUNT:
+        FromBottom(raw)*lift_config::MM_PER_ENCODER_COUNT;
+  }
   constexpr double StrokeCounts() const { return calibratedStroke_>0?calibratedStroke_:(HasStroke()?upperRaw_-lowerRaw_:-1); }
   constexpr void SetCalibratedStroke(double counts) { if (Finite(counts) && counts>0) calibratedStroke_=counts; }
  private:
   static constexpr bool Finite(double x) { return x==x && x>-1e15 && x<1e15; }
-  constexpr void Observe(bool pressed,bool stopped,double raw,double now,double& since,double& reference,bool& known) {
-    if (!pressed || !stopped) { since=-1; return; }
+  constexpr bool Observe(bool pressed,bool stopped,double raw,double now,double& since,double& reference,bool& known) {
+    if (!pressed || !stopped) { since=-1; return false; }
     if (since<0 || raw!=previousObservedCount_) since=now;
-    if (now-since>=lift_config::ENDPOINT_SETTLE_S) { reference=raw; known=true; }
+    if (now-since>=lift_config::ENDPOINT_SETTLE_S) { reference=raw; known=true; return true; }
+    return false;
   }
   double output_=0,calibratedStroke_=-1;
   double lowerRaw_=0,upperRaw_=0,lowerStable_=-1,upperStable_=-1,previousObservedCount_=0;
-  bool blockedUp_=false,blockedDown_=false,haveLower_=false,haveUpper_=false;
+  bool blockedUp_=false,blockedDown_=false,haveLower_=false,haveUpper_=false,upperAnchor_=false;
   const char* status_="Lift stopped";
 };
 
@@ -65,7 +73,7 @@ class LiftController {
 class LiftPositionController {
  public:
   constexpr void Stop() {
-    active_=reached_=havePosition_=false; output_=ramp_=velocity_=settledFor_=0; blockedJog_=0; status_="Lift stopped";
+    active_=reached_=havePosition_=endpointContact_=false; output_=ramp_=velocity_=settledFor_=0; blockedJog_=0; status_="Lift stopped";
   }
   constexpr void StopAt(double height) {
     Stop();
@@ -75,8 +83,8 @@ class LiftPositionController {
     if (!Finite(target) || target<0 || target>lift_config::TRAVEL_MM) {
       Stop(); status_="Lift target outside configured travel"; return false;
     }
-    if (active_ && target==target_) return true;
-    target_=target; active_=true; reached_=false; settledFor_=0; status_="Moving to lift height";
+    if (active_ && target==target_ && !reached_ && !endpointContact_) return true;
+    target_=target; active_=true; reached_=endpointContact_=false; settledFor_=0; status_="Moving to lift height";
     return true;
   }
   constexpr void Update(bool allowed,bool referenced,double position,bool upper,bool lower,double dt) {
@@ -86,13 +94,29 @@ class LiftPositionController {
     if (!StepValid(dt)) { Stop(); status_="Invalid lift control interval"; return; }
     if (upper && lower) { Stop(); status_="Both lift limits pressed"; return; }
     const double step=dt>lift_config::MAX_CONTROL_STEP_S?lift_config::MAX_CONTROL_STEP_S:dt;
+    const bool topTarget=target_==lift_config::TRAVEL_MM,bottomTarget=target_==0;
+    const bool endpointPressed=(topTarget && upper) || (bottomTarget && lower);
+    if (endpointPressed) endpointContact_=true;
+    if (endpointContact_) {
+      // Stop on first contact and never restart into a bouncing end switch.
+      output_=ramp_=velocity_=0; havePosition_=false;
+      settledFor_=endpointPressed?settledFor_+step:0;
+      reached_=endpointPressed && settledFor_>=lift_config::POSITION_SETTLE_S;
+      status_=reached_?"Lift endpoint reached":(topTarget?"Upper switch contacted":"Bottom switch contacted");
+      return;
+    }
     if (havePosition_) {
       const double sample=(position-previousPosition_)/dt;
       velocity_+=step/(lift_config::VELOCITY_FILTER_S+step)*(sample-velocity_);
     }
     previousPosition_=position; havePosition_=true;
-    const double error=target_-position;
-    if (Abs(error)<=lift_config::POSITION_TOLERANCE_MM) {
+    const double measuredError=target_-position;
+    // Encoder tolerance cannot complete a physical endpoint task, or reverse
+    // it merely because the estimated height has crossed 0/200 before contact.
+    const double endpointError=lift_config::POSITION_TOLERANCE_MM+1;
+    const double error=topTarget?(measuredError>endpointError?measuredError:endpointError):
+        (bottomTarget?(measuredError<-endpointError?measuredError:-endpointError):measuredError);
+    if (!topTarget && !bottomTarget && Abs(error)<=lift_config::POSITION_TOLERANCE_MM) {
       output_=ramp_=0; settledFor_+=step;
       status_="Lift settling at target";
       if (settledFor_>=lift_config::POSITION_SETTLE_S) {
@@ -154,7 +178,7 @@ class LiftPositionController {
     if ((upper && output_>0) || (lower && output_<0) || (upper && lower)) output_=ramp_=0;
   }
   double target_=lift_config::DEFAULT_HEIGHT_MM,output_=0,ramp_=0,velocity_=0,previousPosition_=0,settledFor_=0;
-  bool active_=false,reached_=false,havePosition_=false;
+  bool active_=false,reached_=false,havePosition_=false,endpointContact_=false;
   int blockedJog_=0;
   const char* status_="Lift stopped";
 };

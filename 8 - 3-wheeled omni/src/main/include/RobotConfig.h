@@ -104,8 +104,8 @@ static constexpr double FULL_STROKE_COUNTS=3806,TRAVEL_MM=200;
 static constexpr double DEFAULT_HEIGHT_MM=TRAVEL_MM;
 static constexpr double MM_PER_ENCODER_COUNT=TRAVEL_MM/FULL_STROKE_COUNTS;
 // Normal height controller: output = KP*error - KD*measured vertical speed.
-static constexpr double POSITION_KP=0.012,VELOCITY_KD=0.001;
-static constexpr double POSITION_TOLERANCE_MM=5.0,POSITION_SETTLE_S=0.15;
+static constexpr double POSITION_KP=0.015,VELOCITY_KD=0.001; // +25% position-error-to-duty gain
+static constexpr double POSITION_TOLERANCE_MM=1.0,POSITION_SETTLE_S=0.15;
 static constexpr double MIN_RUNNING_OUTPUT=0.15;
 static constexpr double OUTPUT_RISE_PER_S=0.8,OUTPUT_FALL_PER_S=1.6;
 static constexpr double VELOCITY_FILTER_S=0.08,MAX_CONTROL_STEP_S=0.05;
