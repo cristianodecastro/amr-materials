@@ -64,7 +64,7 @@ static constexpr double IMU_INITIAL_YAW_SETTLE_S=2.1,IMU_SAMPLE_STALE_S=0.20;
 // Controller ramps use a capped step; Teleop keeps its original timing limits.
 static constexpr double AUTO_MAX_SAMPLE_GAP_S=0.50,AUTO_MAX_CONTROL_STEP_S=0.04;
 static constexpr double ARENA_WIDTH_MM=2000,ARENA_HEIGHT_MM=2000;
-static constexpr double START_X_MM=950,START_Y_MM=900,START_HEADING_DEG=-90;
+static constexpr double START_X_MM=1000,START_Y_MM=900,START_HEADING_DEG=-90;
 
 static constexpr double FRONT_SENSOR_OFFSET_MM=171.6,REAR_SENSOR_OFFSET_MM=173;
 static constexpr double LEFT_SENSOR_OFFSET_MM=60,RIGHT_SENSOR_OFFSET_MM=60;
@@ -238,18 +238,19 @@ static constexpr unsigned MAX_INTERMEDIATE_POINTS=32;
 static constexpr double WALL_MAX_INNOVATION_MM=100,WALL_BLEND=0.25,WALL_MAX_STEP_MM=5;
 static constexpr double WALL_HISTORY_S=0.5;
 // Named poses and shared pass-through guides.
-enum GoalId { STORAGE_RIGHT,STORAGE_LEFT,DELIVERY_RIGHT,DELIVERY_LEFT,START,GOAL_COUNT };
+enum GoalId { STORAGE_RIGHT,STORAGE_LEFT,DELIVERY_RIGHT,DELIVERY_LEFT,START,STORAGE_TAPE_1,GOAL_COUNT };
 static constexpr double SOURCE_MATCH_RADIUS_MM=75;
 static constexpr double REFERENCE_MIN_COMPONENT=0.70;
 struct GoalPreset { const char* name; double xMM,yMM,headingDeg; };
 static constexpr GoalPreset GOALS[GOAL_COUNT]={
     {"Storage right",1700,1700,90}, {"Storage left",300,1700,-90},
     {"Delivery right",1700,400,90}, {"Delivery left",300,400,-0},
-    {"Start",localization_config::START_X_MM,localization_config::START_Y_MM,localization_config::START_HEADING_DEG}};
+    {"Start",localization_config::START_X_MM,localization_config::START_Y_MM,localization_config::START_HEADING_DEG},
+    {"ST1",500,1760,-90}};
 // Default WALL coordinates [X,Y], editable on Navigation. Sensor identity is
 // calculated from the current/requested heading, not a fixed area profile.
 static constexpr double STARTING_WALLS[GOAL_COUNT][2]={
-    {2000,2000},{0,2000},{2000,0},{0,0},{0,arena_config::HORIZONTAL_WALL_SOUTH_Y_MM}};
+    {2000,2000},{0,2000},{2000,0},{0,0},{0,arena_config::HORIZONTAL_WALL_SOUTH_Y_MM},{0,2000}};
 enum GuideId { NO_GUIDE=-1,LEFT_GUIDE,RIGHT_GUIDE };
 static constexpr GoalPreset INTERMEDIATES[2]={
     {"Intermediate left",500,900,-90}, {"Intermediate right",1500,900,-90}};
@@ -259,22 +260,40 @@ static constexpr GoalPreset INTERMEDIATES[2]={
 // Translation and rotation overlap; guides do not introduce mandatory stops.
 struct RoutePreset { int guide[2]; };
 static constexpr RoutePreset ROUTES[GOAL_COUNT][GOAL_COUNT]={
-  { // from Storage right -> Storage right, Storage left, Delivery right, Delivery left, Start
+  { // columns: Storage right, Storage left, Delivery right, Delivery left, Start, ST1
     {{NO_GUIDE,NO_GUIDE}}, {{RIGHT_GUIDE,LEFT_GUIDE}}, {{NO_GUIDE,NO_GUIDE}},
-    {{RIGHT_GUIDE,LEFT_GUIDE}}, {{RIGHT_GUIDE,NO_GUIDE}}},
+    {{RIGHT_GUIDE,LEFT_GUIDE}}, {{RIGHT_GUIDE,NO_GUIDE}}, {{RIGHT_GUIDE,LEFT_GUIDE}}},
   { // from Storage left
     {{LEFT_GUIDE,RIGHT_GUIDE}}, {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,RIGHT_GUIDE}},
-    {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,NO_GUIDE}}},
+    {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,NO_GUIDE}}, {{NO_GUIDE,NO_GUIDE}}},
   { // from Delivery right
     {{NO_GUIDE,NO_GUIDE}}, {{RIGHT_GUIDE,LEFT_GUIDE}}, {{NO_GUIDE,NO_GUIDE}},
-    {{RIGHT_GUIDE,LEFT_GUIDE}}, {{RIGHT_GUIDE,NO_GUIDE}}},
+    {{RIGHT_GUIDE,LEFT_GUIDE}}, {{RIGHT_GUIDE,NO_GUIDE}}, {{RIGHT_GUIDE,LEFT_GUIDE}}},
   { // from Delivery left
     {{LEFT_GUIDE,RIGHT_GUIDE}}, {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,RIGHT_GUIDE}},
-    {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,NO_GUIDE}}},
+    {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,NO_GUIDE}}, {{NO_GUIDE,NO_GUIDE}}},
   { // from Start
     {{RIGHT_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,NO_GUIDE}}, {{RIGHT_GUIDE,NO_GUIDE}},
-    {{LEFT_GUIDE,NO_GUIDE}}, {{NO_GUIDE,NO_GUIDE}}}};
+    {{LEFT_GUIDE,NO_GUIDE}}, {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,NO_GUIDE}}},
+  { // from ST1: same left-side corridor as Storage left
+    {{LEFT_GUIDE,RIGHT_GUIDE}}, {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,RIGHT_GUIDE}},
+    {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,NO_GUIDE}}, {{NO_GUIDE,NO_GUIDE}}}};
 static constexpr double DEFAULT_GOAL_X_MM=GOALS[0].xMM,DEFAULT_GOAL_Y_MM=GOALS[0].yMM,DEFAULT_GOAL_HEADING_DEG=GOALS[0].headingDeg;
+}
+// Explicit-start Start -> Storage left -> ST1 -> robot-right tape search.
+namespace storage_test_config {
+// Clear the west end of the Y=1200 wall before going north with the front
+// manipulator pointing east. The generic pair of shared guides stays unchanged.
+static constexpr navigation_config::GoalPreset WEST_CLEARANCE={"West clearance",300,900,-90};
+static constexpr double REFERENCE_SETTLE_S=0.25;
+static constexpr double SCAN_SPEED_MMPS=60,SCAN_ACCEL_MMPS2=80;
+static constexpr double SCAN_X_KP=1.0,SCAN_X_MAX_MMPS=30,SCAN_X_DEADBAND_MM=10;
+static constexpr double SCAN_MAX_TRAVEL_MM=300,SCAN_TIMEOUT_S=20;
+static constexpr double TAPE_BLACK_LEVEL=0.55;
+static constexpr unsigned TAPE_CHANNEL_MASK=0xF; // stop on first valid black detection on any CH0..CH3
+static_assert(SCAN_SPEED_MMPS>0 && SCAN_ACCEL_MMPS2>0 && SCAN_MAX_TRAVEL_MM>0 && SCAN_TIMEOUT_S>0 &&
+              TAPE_BLACK_LEVEL>0 && TAPE_BLACK_LEVEL<=1 && (TAPE_CHANNEL_MASK&0xF)!=0,
+              "Storage tape search needs positive limits and a valid normalized black threshold/channel mask");
 }
 // Stop/settle XY controller retained for the tape approach. Navigation's
 // continuous final-leg tuning lives in navigation_config above.

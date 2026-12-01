@@ -49,6 +49,7 @@ void RobotSubsystem::InitializeDashboard() {
   InitializeTapeDashboard();
   InitializeLiftDashboard();
   InitializeServoDashboard();
+  InitializeStorageTestDashboard();
 }
 void RobotSubsystem::EnterAutonomous() {
   const bool keepReference=navigation_.HasReference();
@@ -60,6 +61,7 @@ void RobotSubsystem::EnterAutonomous() {
   peakControlDt_=0;
 }
 void RobotSubsystem::StopAll() {
+  if (StorageTestRunning()) StopStorageTest("Storage test cancelled by mode/Disable");
   StopAutonomousLift();
   hardware_.StopServos(); servoTeleop_.Disarm();
   liftAutoUp_.SetBoolean(false); liftAutoDown_.SetBoolean(false); liftAutoStop_.SetBoolean(false);
@@ -72,6 +74,7 @@ void RobotSubsystem::StopAll() {
   if (navigation_.IsRunning()) navigation_.Abort();
   startTapeLeft_.SetBoolean(false); startTapeRight_.SetBoolean(false); stopTape_.SetBoolean(false);
   initializePose_.SetBoolean(false); goToGoal_.SetBoolean(false); stopNavigation_.SetBoolean(false);
+  startStorageTest_.SetBoolean(false); stopStorageTest_.SetBoolean(false);
   localization_.SetAutonomousMode(false);
 }
 void RobotSubsystem::Periodic() {
@@ -91,12 +94,23 @@ void RobotSubsystem::Periodic() {
     cobraCheck_.Update(line_,now);
   }
   UpdateSonarPoll(now);
+  bool outputsZero=true;
+  for (int i=0;i<localization_config::WHEEL_COUNT;++i) outputsZero=outputsZero && hardware_.GetWheelCommand(i)==0;
+  const double bodySpeed=std::hypot(localization_.GetBodyVelocityX_MMps(),localization_.GetBodyVelocityY_MMps());
+  const double yawSpeed=localization_.YawRateDegreesPerSecond();
+  const bool still=outputsZero && std::isfinite(bodySpeed) && std::isfinite(yawSpeed) &&
+      bodySpeed<=heading_control_config::STATIONARY_SPEED_MMPS && std::fabs(yawSpeed)<=heading_control_config::STATIONARY_YAW_DPS;
+  if (!still) driveStoppedSince_=-1;
+  else if (driveStoppedSince_<0) driveStoppedSince_=now;
   UpdateStartingAreaSelection();
   UpdateGoalSelection(); // editable settings for the next run; never changes an active route
   const bool startLeft=startTapeLeft_.GetBoolean(false),startRight=startTapeRight_.GetBoolean(false);
   const bool stop=stopTape_.GetBoolean(false);
   const bool reference=initializePose_.GetBoolean(false),go=goToGoal_.GetBoolean(false);
   const bool stopNav=stopNavigation_.GetBoolean(false);
+  const bool startStorage=startStorageTest_.GetBoolean(false),stopStorage=stopStorageTest_.GetBoolean(false);
+  if (startStorage) startStorageTest_.SetBoolean(false);
+  if (stopStorage) stopStorageTest_.SetBoolean(false);
   if (reference) initializePose_.SetBoolean(false);
   if (go) goToGoal_.SetBoolean(false);
   if (stopNav) stopNavigation_.SetBoolean(false);
@@ -107,11 +121,14 @@ void RobotSubsystem::Periodic() {
     if (liftCalibration_.Running()) {
       // A stroke test owns only M3: keep XY stopped and consume navigation starts.
       hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
-      if (stop || stopNav) StopAutonomousLift();
+      if (stop || stopNav || stopStorage) StopAutonomousLift();
     } else if (!autonomousSession_) hardware_.StopDrive();
-    else if (stop || stopNav) {
+    else if (stop || stopNav || stopStorage) {
+      if (StorageTestRunning()) StopStorageTest("Storage test stopped");
       tapeRoutine_.Abort(); navigation_.Abort();
       hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive(); routineNotice_.clear();
+    } else if (startStorage || StorageTestRunning()) {
+      UpdateStorageTest(now,dt,startStorage,false);
     } else if ((reference || go) && (startLeft || startRight)) {
       routineNotice_="Choose either navigation or a tape test";
       // Reject conflicting starts without dropping an active control update.
@@ -141,6 +158,8 @@ void RobotSubsystem::Periodic() {
       navigationSelected_=true; routineNotice_.clear(); UpdateNavigation(now,dt,reference,false);
     } else if (reference) routineNotice_="Disable robot or select enabled Autonomous to initialize pose";
     if (startLeft || startRight || go) routineNotice_="Select and enable Autonomous, then press the requested task again";
+    if (startStorage) storageStatus_="Enable Autonomous, then press Run storage test";
+    if (stopStorage && StorageTestRunning()) StopStorageTest("Storage test stopped");
     if (liftCalibration_.Running()) {
       hardware_.StopDrive();
       teleopDrive_.Update(false,false,0,0,0,localization_config::CONTROL_PERIOD_S);
@@ -189,6 +208,7 @@ void RobotSubsystem::UpdateLift(double now) {
     StopAutonomousLift(); return;
   }
   if (calibrate && !liftCalibration_.Running()) {
+    if (StorageTestRunning()) StopStorageTest("Storage test stopped for lift calibration");
     StopAutonomousLift();
     if (navigation_.IsRunning()) navigation_.Abort();
     tapeRoutine_.Abort(); hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
@@ -247,6 +267,10 @@ void RobotSubsystem::UpdateTeleopServos() {
 }
 NavigationInput RobotSubsystem::NavigationSample(double now,double dt,bool referenceOnly) {
   NavigationInput in;
+  in.driveOutputsZero=true;
+  for (int i=0;i<localization_config::WHEEL_COUNT;++i)
+    in.driveOutputsZero=in.driveOutputsZero && hardware_.GetWheelCommand(i)==0;
+  in.stoppedSince=driveStoppedSince_;
   const bool station=frc::DriverStation::GetInstance().IsDSAttached(),imu=hardware_.IsImuConnected();
   // A sensor reset can recover old odometry faults; it still requires live IMU,
   // Control Station and valid clock/range samples. Travel requires full odometry.
@@ -265,10 +289,11 @@ NavigationInput RobotSubsystem::NavigationSample(double now,double dt,bool refer
   in.rangeMM[3]=sonarRanges_MM_[0]; in.valid[3]=sonarRangeValid_[0]; in.stamp[3]=sonarReadTime_[0];
   return in;
 }
-void RobotSubsystem::UpdateNavigation(double now,double dt,bool reference,bool go) {
+void RobotSubsystem::UpdateNavigation(double now,double dt,bool reference,bool go,unsigned referenceMask) {
   const bool referenceOnly=navigation_.GetState()==GoalNavigationRoutine::State::Reference ||
       (reference && !go && !navigation_.IsRunning());
   auto in=NavigationSample(now,dt,referenceOnly);
+  if (referenceOnly) for (int i=0;i<4;++i) if (!(referenceMask&(1u<<i))) in.valid[i]=false;
   if (reference && go) routineNotice_="Initialize and Go must be requested separately";
   else if (reference) {
     if (navigation_.IsRunning() && navigation_.GetState()!=GoalNavigationRoutine::State::Reference)
@@ -341,6 +366,10 @@ void RobotSubsystem::UpdateTapeRoutine(double now,double dt,bool startLeft,bool 
   in.line=line_; in.cobraTime=lastSensorTime_; in.cobraCalibrated=cobraCheck_.Ready();
   in.bodyForwardMMps=localization_.GetBodyVelocityX_MMps();
   in.bodyLeftMMps=localization_.GetBodyVelocityY_MMps();
+  in.driveOutputsZero=true;
+  for (int i=0;i<localization_config::WHEEL_COUNT;++i)
+    in.driveOutputsZero=in.driveOutputsZero && hardware_.GetWheelCommand(i)==0;
+  in.stoppedSince=driveStoppedSince_;
   in.approach=startRight?TapeApproach::FromRight:TapeApproach::FromLeft;
   for (int i=0;i<4;++i) in.blackLevel[i]=cobraCheck_.BlackLevel(i);
   if (hardware_.HasDriveFault() && tapeRoutine_.IsRunning()) tapeRoutine_.Fail(hardware_.GetDriveStatus());
@@ -416,7 +445,7 @@ void RobotSubsystem::UpdateSonarPoll(double now) {
 // use explicit display precision; editable entries retain their original types.
 void RobotSubsystem::InitializeLiftDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Lift");
-  tab.AddString("Lift status P8-r48",[this] {
+  tab.AddString("Lift status P8-r49",[this] {
     return liftNotice_.empty()?std::string(liftPosition_.Status()):liftNotice_;
   }).WithPosition(0,0).WithSize(4,1);
   tab.AddString("Calibration",[this] { return std::string(liftCalibration_.Status()); })
@@ -464,7 +493,7 @@ void RobotSubsystem::InitializeServoDashboard() {
 }
 void RobotSubsystem::InitializeMotionDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Motion");
-  tab.AddString("Drive status P8-r48",[this] {
+  tab.AddString("Drive status P8-r49",[this] {
     if (hardware_.HasDriveFault()) return hardware_.GetDriveStatus();
     if (frc::RobotState::IsAutonomous()) return std::string("Autonomous drive");
     return std::string(teleopDrive_.GetStatus());
@@ -531,7 +560,7 @@ void RobotSubsystem::InitializeSensingDashboard() {
 }
 void RobotSubsystem::InitializeTapeDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Tape test");
-  tab.AddString("Tape status P8-r48",[this] {
+  tab.AddString("Tape status P8-r49",[this] {
     return !navigationSelected_ && !routineNotice_.empty()?routineNotice_:std::string(tapeRoutine_.GetStatus());
   }).WithPosition(0,0).WithSize(6,1);
   stopTape_=tab.Add("Stop tape",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
@@ -558,6 +587,7 @@ void RobotSubsystem::InitializeTapeDashboard() {
   startTapeLeft_.SetBoolean(false); startTapeRight_.SetBoolean(false); stopTape_.SetBoolean(false);
 }
 void RobotSubsystem::UpdateStartingAreaSelection() {
+  if (StorageTestRunning()) return;
   // Freeze selection during driving. A waiting reference can be replaced with
   // another area; Initialize must then be pressed for the newly loaded fields.
   if (navigation_.IsRunning() && navigation_.GetState()!=GoalNavigationRoutine::State::Reference) return;
@@ -571,7 +601,7 @@ void RobotSubsystem::UpdateStartingAreaSelection() {
 
 void RobotSubsystem::InitializeNavigationDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Navigation");
-  tab.AddString("Navigation status P8-r48",[this] {
+  tab.AddString("Navigation status P8-r49",[this] {
     const bool reference=navigation_.GetState()==GoalNavigationRoutine::State::Reference || !navigation_.HasReference();
     std::string status=navigationSelected_ && !routineNotice_.empty()?routineNotice_:
         (reference?navigation_.InitializationStatus():navigation_.Status());
@@ -631,6 +661,7 @@ void RobotSubsystem::InitializeNavigationDashboard() {
   initializePose_.SetBoolean(false); goToGoal_.SetBoolean(false); stopNavigation_.SetBoolean(false);
 }
 void RobotSubsystem::UpdateGoalSelection() {
+  if (StorageTestRunning()) return;
   if (goalSettings_.empty()) return;
   const int count=static_cast<int>(goalSettings_.size());
   // Save the displayed destination and source-specific guides before switching.
@@ -668,4 +699,172 @@ void RobotSubsystem::UpdateGoalSelection() {
   intermediatePoses_.SetString(routeSettings_[source*count+selected]);
   useEditedRoute_.SetBoolean(false); // default routes are authoritative unless explicitly overridden
   selectedGoal_=selected; selectedSource_=source;
+}
+
+bool RobotSubsystem::StorageTestRunning() const {
+  return storageStage_>=StorageStage::StartReference && storageStage_<=StorageStage::FinalReference;
+}
+void RobotSubsystem::StopStorageTest(const std::string& status) {
+  storageScan_.Abort(); storageStage_=StorageStage::Stopped; storageStatus_=status;
+  StopAutonomousLift(); hardware_.StopServos();
+  if (navigation_.IsRunning()) navigation_.Abort();
+  hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
+}
+void RobotSubsystem::UpdateStorageTest(double now,double dt,bool start,bool stop) {
+  const auto enter=[&](StorageStage stage,const std::string& status) {
+    storageStage_=stage; storageStageTime_=now; storageReferenceStarted_=false; storageStatus_=status;
+  };
+  const auto fail=[&](const std::string& message) {
+    StopStorageTest(message); storageStage_=StorageStage::Fault; StopAutonomousLift();
+  };
+  if (stop) { StopStorageTest("Storage test stopped"); return; }
+  if (start && !StorageTestRunning()) {
+    if (!autonomousSession_ || !frc::RobotState::IsEnabled() || !frc::RobotState::IsAutonomous() ||
+        !frc::DriverStation::GetInstance().IsDSAttached()) {
+      storageStatus_="Enable Autonomous before Run"; return;
+    }
+    StopAutonomousLift(); hardware_.StopServos();
+    tapeRoutine_.Abort(); hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
+    navigation_.Enter(); navigationSelected_=true; routineNotice_.clear();
+    storageScan_=StorageTapeScan{};
+    storageStartPoseApplied_=false; // apply the declared Start only after the chassis is stopped
+    initializedSource_=navigation_config::START; activeGoal_=-1;
+    enter(StorageStage::StartReference,"Start: stopped wall reference");
+  }
+  if (!StorageTestRunning()) return;
+  const auto driveGoal=[&](int source,int destination,StorageStage stage,const std::string& status) {
+    const auto& goal=navigation_config::GOALS[destination];
+    auto in=NavigationSample(now,dt);
+    std::string guides=GoalNavigationRoutine::DefaultIntermediates(source,destination);
+    if (source==navigation_config::START && destination==navigation_config::STORAGE_LEFT) {
+      const auto& clearance=storage_test_config::WEST_CLEARANCE;
+      std::ostringstream extra; extra<<clearance.xMM<<','<<clearance.yMM<<','<<clearance.headingDeg;
+      if (!guides.empty()) guides+=';';
+      guides+=extra.str();
+    }
+    if (!navigation_.StartGoal({goal.xMM,goal.yMM,robot_geometry::Radians(goal.headingDeg)},in,guides)) {
+      fail(navigation_.Status()); return;
+    }
+    activeGoal_=destination; enter(stage,status);
+  };
+  if (storageStage_==StorageStage::ToStorage || storageStage_==StorageStage::ToST1) {
+    const bool storage=storageStage_==StorageStage::ToStorage;
+    UpdateNavigation(now,dt,false,false);
+    storageStatus_=(storage?"To Storage left: ":"To ST1: ")+navigation_.Status();
+    if (navigation_.GetState()==GoalNavigationRoutine::State::Fault || navigation_.GetState()==GoalNavigationRoutine::State::Aborted) {
+      fail(navigation_.Status()); return;
+    }
+    if (navigation_.GetState()==GoalNavigationRoutine::State::Complete) {
+      hardware_.StopDrive();
+      enter(storage?StorageStage::StorageReference:StorageStage::ST1Reference,
+          storage?"Storage left: stopped wall reference":"ST1: stopped wall reference");
+    }
+    return;
+  }
+  if (storageStage_==StorageStage::Scan) {
+    auto in=NavigationSample(now,dt);
+    in.motion.pose=navigation_.ObserveDrivingPose(in); // sensor-assisted driving pose, no global reset
+    double levels[4]; for (int i=0;i<4;++i) levels[i]=cobraCheck_.BlackLevel(i);
+    storageScan_.Update(in.motion,levels,line_.communicationValid && cobraCheck_.Ready() && cobraCheck_.VoltagesValid(),lastSensorTime_);
+    storageStatus_=storageScan_.Status();
+    if (storageScan_.Fault()) { fail(storageStatus_); return; }
+    if (storageScan_.Found()) {
+      hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive(); StopAutonomousLift();
+      enter(StorageStage::FinalReference,"Tape found: stopped; final wall reference"); return;
+    }
+    hardware_.SetAutonomousDriveEnabled(storageScan_.Running());
+    if (storageScan_.Running()) {
+      hardware_.DriveAutonomousRobotRelative(storageScan_.Forward(),storageScan_.Left(),storageScan_.Yaw(),
+          localization_config::TELEOP_MAX_MOTOR_OUTPUT,dt);
+      if (hardware_.HasDriveFault()) fail(hardware_.GetDriveStatus());
+    } else hardware_.StopDrive();
+    return;
+  }
+  // All remaining running stages are stopped references. Only measurements
+  // acquired after the stop are eligible; unavailable axes keep known odometry.
+  hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
+  if (driveStoppedSince_<0 || now-std::max(storageStageTime_,driveStoppedSince_)<storage_test_config::REFERENCE_SETTLE_S) return;
+  const bool initial=storageStage_==StorageStage::StartReference;
+  if (initial && !storageStartPoseApplied_) {
+    const auto& sp=navigation_config::GOALS[navigation_config::START];
+    localization_.Reset(sp.xMM,sp.yMM,sp.headingDeg);
+    storageStartPoseApplied_=true;
+  }
+  const int area=initial?navigation_config::START:(storageStage_==StorageStage::StorageReference?
+      navigation_config::STORAGE_LEFT:navigation_config::STORAGE_TAPE_1);
+  if (!storageReferenceStarted_) {
+    const auto in=NavigationSample(now,dt,true);
+    const double wallY=initial?arena_config::HORIZONTAL_WALL_SOUTH_Y_MM:localization_config::ARENA_HEIGHT_MM;
+    const double east=std::cos(robot_geometry::ArenaAngle(in.motion.pose.headingRad));
+    const auto usable=[&](int sensor) {
+      const bool ir=sensor==0;
+      const double min=ir?localization_config::IR_MIN_RANGE_MM:localization_config::SONAR_MIN_RANGE_MM;
+      const double max=ir?localization_config::IR_MAX_RANGE_MM:localization_config::SONAR_MAX_RANGE_MM;
+      const double stale=ir?localization_config::SENSOR_STALE_S:localization_config::SONAR_READING_STALE_S;
+      return in.valid[sensor] && std::isfinite(in.rangeMM[sensor]) && in.rangeMM[sensor]>=min && in.rangeMM[sensor]<=max &&
+          std::isfinite(in.stamp[sensor]) && in.stamp[sensor]>=std::max(storageStageTime_,driveStoppedSince_) && in.stamp[sensor]<=now &&
+          now-in.stamp[sensor]<=stale && east>=navigation_config::REFERENCE_MIN_COMPONENT;
+    };
+    const double x=east*(localization_config::REAR_SENSOR_OFFSET_MM+in.rangeMM[1]);
+    const double y=wallY-east*(localization_config::LEFT_SENSOR_OFFSET_MM+in.rangeMM[0]);
+    const bool useX=usable(1) && x>=0 && x<=localization_config::ARENA_WIDTH_MM &&
+        std::fabs(x-in.motion.pose.x_MM)<=navigation_config::WALL_MAX_INNOVATION_MM;
+    const bool useY=usable(0) && y>=0 && y<=localization_config::ARENA_HEIGHT_MM &&
+        std::fabs(y-in.motion.pose.y_MM)<=navigation_config::WALL_MAX_INNOVATION_MM;
+    PoseInitialization settings;
+    settings.xMM=useX?"0":"-"; settings.yMM=useY?std::to_string(wallY):"-";
+    settings.headingDeg=initial?std::to_string(navigation_config::GOALS[navigation_config::START].headingDeg):"-";
+    const auto& seed=navigation_config::GOALS[area]; settings.useArea=true;
+    settings.areaPose={seed.xMM,seed.yMM,robot_geometry::Radians(seed.headingDeg)};
+    storageReferenceStatus_=std::string("X rear ")+(useX?"used":"kept")+"; Y left "+(useY?"used":"kept");
+    if (!navigation_.InitializePose(settings)) { fail(navigation_.Status()); return; }
+    storageReferenceStarted_=true;
+  }
+  UpdateNavigation(now,dt,false,false,0x3); // only left IR + rear sonar for these known wall views
+  if (navigation_.GetState()==GoalNavigationRoutine::State::Fault) { fail(navigation_.Status()); return; }
+  if (!navigation_.HasReference() || navigation_.GetState()!=GoalNavigationRoutine::State::Ready) {
+    storageStatus_=navigation_.InitializationStatus(); return;
+  }
+  if (storageStage_==StorageStage::StartReference)
+    driveGoal(navigation_config::START,navigation_config::STORAGE_LEFT,StorageStage::ToStorage,"To Storage left via Intermediate left");
+  else if (storageStage_==StorageStage::StorageReference)
+    driveGoal(navigation_config::STORAGE_LEFT,navigation_config::STORAGE_TAPE_1,StorageStage::ToST1,"To ST1");
+  else if (storageStage_==StorageStage::ST1Reference) {
+    storageScan_.Start(localization_.GetPose(),now); enter(StorageStage::Scan,"ST1: scanning robot-right");
+  } else {
+    initializedSource_=navigation_config::STORAGE_TAPE_1; activeGoal_=-1;
+    storageStage_=StorageStage::Complete;
+    storageStatus_="Tape found on CH"+std::to_string(storageScan_.Channel())+"; robot stopped";
+    UpdateGoalSelection();
+  }
+}
+void RobotSubsystem::InitializeStorageTestDashboard() {
+  auto& tab=frc::Shuffleboard::GetTab("Storage test");
+  tab.AddString("Storage test P8-r49",[this] { return storageStatus_; }).WithPosition(0,0).WithSize(6,1);
+  stopStorageTest_=tab.Add("Stop",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
+      .WithPosition(6,0).WithSize(2,1).GetEntry();
+  startStorageTest_=tab.Add("Run storage test",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
+      .WithPosition(0,1).WithSize(2,1).GetEntry();
+  tab.AddString("Driving pose mm,deg",[this] {
+    const bool driving=storageStage_==StorageStage::ToStorage || storageStage_==StorageStage::ToST1 || storageStage_==StorageStage::Scan;
+    return DisplayPose(driving?navigation_.ControlPose():localization_.GetPose());
+  }).WithPosition(2,1).WithSize(4,1);
+  tab.AddBoolean("Auto enabled",[] { return frc::RobotState::IsEnabled() && frc::RobotState::IsAutonomous(); })
+      .WithPosition(6,1).WithSize(1,1);
+  tab.AddBoolean("Tape found",[this] { return storageScan_.Found(); }).WithPosition(7,1).WithSize(1,1);
+  for (int i=0;i<4;++i) {
+    tab.AddString("Cobra CH"+std::to_string(i)+" V",[this,i] {
+      return cobraCheck_.ChannelReadingValid(i)?DisplayNumber(line_.volts[i],3):std::string("--");
+    }).WithPosition(2*i,2).WithSize(2,1);
+  }
+  tab.AddString("Wall support-reference",[this] {
+    const bool driving=storageStage_==StorageStage::ToStorage || storageStage_==StorageStage::ToST1 || storageStage_==StorageStage::Scan;
+    if (!driving) return storageReferenceStatus_;
+    const auto& status=navigation_.WallSupportStatus();
+    return status.substr(0,status.find(';'));
+  }).WithPosition(0,3).WithSize(4,1);
+  tab.AddString("Scan mm",[this] { return DisplayNumber(storageScan_.TravelMM()); }).WithPosition(4,3).WithSize(2,1);
+  tab.AddString("Tape channel",[this] { return storageScan_.Channel()<0?std::string("--"):std::to_string(storageScan_.Channel()); })
+      .WithPosition(6,3).WithSize(2,1);
+  startStorageTest_.SetBoolean(false); stopStorageTest_.SetBoolean(false);
 }

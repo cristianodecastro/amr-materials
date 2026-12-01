@@ -47,13 +47,41 @@ There are no individual motor trims, early-wheel holds or extra wheel-output ram
 - Sensing tab: front/rear sonar and left/right IR distances with validity, Cobra CH0..CH3 voltage/tape state, and Cobra/gyro readiness. No tape-task status or commands.
 - Camera tab: press **Take photo** for a fresh USB image. The camera opens only during the request, closes before PNG encoding, and the preview holds the last image (repeated at 1 fps without USB acquisition). Captures retain the 180-degree orientation correction and are saved under `/home/pi/SkillsChallenge/captures`. Copy them to `C:\Users\LENOVO\Pictures\CameraServer` on the PC. Photo capture works independently of drive mode and never enables motion.
 - On Tape test, select and enable Autonomous, then click one tape approach. Both use the existing rear-sonar/left-IR corner reference, then (220,500) or (580,500) mm, then scan inward to center CH1/CH2 on tape. Translation and heading correction may run simultaneously. Completion tolerances are 10 mm and 1 degree.
-- Invalid/stale sensor values are not used for referencing. The routine waits stopped for valid reference/Cobra readings and resumes when available; Stop and Disable still abort motion.
+- Invalid/stale sensor values are not used for referencing. Reference requests wait for a measured stationary chassis and post-stop readings. Cobra search waits stopped when its tape readings are invalid; Stop and Disable still abort motion.
 
 Sonars use FlexDIO 2/3 front and 0/1 rear (even trigger, odd echo). IR sensors use VMX Analog In 0 left and 1 right. The requested IR x2 conversion and 60 mm left/right center offsets are retained. Front sonar offset is 171.6 mm; rear sonar offset is 173 mm. Cobra analog J1 remains on VMX I2C; fixed supplied white/black references are authoritative, CH0 leftmost to CH3 rightmost.
 
 Basic teleoperated driving and on-demand photo capture are retained. The inactive project-7 arena mission/planner, simple tasks, colour classification/calibration, Cobra recapture/file persistence, and obsolete lift/servo code are removed. The M3 lift and basic Teleop servo controls are reintroduced independently as described below. Build and vendor configuration remain unchanged.
 
-## Compact dashboard layout (P8-r48)
+## Start -> Storage left -> ST1 tape test (P8-r49)
+
+Place the robot at **Start (1000,900,-90 degrees)**, physically facing arena **+X/east**. Heading 0 degrees remains north (+Y); -90 is east. Deploy project 8, reopen Shuffleboard, select and enable Autonomous in Studica Control Station, then open **Storage test** and press **Run storage test**. A press while Disabled or Teleop does not queue a later start. Stop, Disable or a mode change cancels the run; it never resumes automatically. Another start while running is ignored.
+
+The fixed sequence is:
+
+1. Stop and reference at Start, using usable rear-sonar readings of the **west wall X=0**, and left-IR readings of the **south face of the horizontal wall Y=1200**. These physical wall views must be unobstructed. The declared Start X/Y/heading is installed only after a measured stop, as the known placement baseline; available stopped wall readings refine X/Y.
+2. Follow **Intermediate left (500,900,-90)**, then **West clearance (300,900,-90)**, to **Storage left (300,1700,-90)**. The clearance pose keeps the east-pointing front manipulator west of the horizontal wall before travelling north; it is in `storage_test_config::WEST_CLEARANCE`.
+3. Stop and reference at Storage left using rear sonar to **X=0** and left IR to the **north outer wall Y=2000**. Continue directly to **ST1 (500,1760,-90)** and take the same stopped wall references there.
+4. Keep facing **+X at -90 degrees** and scan **robot-right**, which at this heading means **arena -Y/south**. Default requested scan speed is 60 mm/s, with an 80 mm/s^2 ramp and the existing drive PWM floor. Actual low-speed motion must be evaluated on the robot. A small bounded X correction holds the scan corridor using the sensor-assisted driving pose, with 10 mm deadband, gain 1.0 and 30 mm/s cap. This does not write global odometry during scanning.
+5. Stop on the **first fresh, valid normalized black-tape reading on any enabled Cobra channel CH0..CH3**. The configured black threshold is 0.55 and channel mask is 0xF. Equal white values do not count as tape. This test does not centre the line or continue to pickup. After stopping, take a final optional wall reference and remain stopped. The detected channel is displayed.
+
+The scan is bounded to 300 mm or 20 seconds of valid-data scanning. Without valid fresh Cobra data it sends zero motion and waits; invalid data cannot declare tape found. The lift task is cancelled when this XY-only sequence starts, and the routine does not command servos or a pickup. Lift calibration cancels the storage sequence. A storage-test Stop also stops lift/servo outputs.
+
+All new positions/limits are in `RobotConfig.h`: the named `GOALS`, shared `INTERMEDIATES`, and `storage_test_config`. ST1 is also selectable in ordinary Navigation. Its default incoming/outgoing routes use Storage left and West clearance where needed to keep the east-facing manipulator out of the horizontal wall; the shared left/right guide coordinates are unchanged. The specific storage-test route is fixed from header values rather than affected by unrelated pending Navigation edits.
+
+**Storage test** stays within 8 columns x 4 rows: Run/Stop, stage/status, driving pose, Auto enabled, tape found/channel, four Cobra voltages, scan distance, and wall-support/reference status. During travel, the pose is the sensor-assisted driving pose. In stopped reference phases it shows global odometry. The wall tile reports active live support while moving and which stopped axes were used/kept afterward.
+
+### Moving support versus stopped references
+
+Sensor assistance remains active during the Storage-left/ST1 legs **and the tape scan**. Fresh, valid, in-range measurements are matched against known walls using the gyro-relative heading and rotated sensor mounts. Innovation filtering rejects inconsistent wall matches. Accepted range/encoder differences update a separate bounded driving offset; invalid or missing measurements do not block waypoint travel or overwrite pose coordinates. The controller still relies on encoders and gyro where a usable wall reference is unavailable.
+
+Global odometry is changed by a range reference **only while stopped**: all three chassis PWM commands must be zero, encoder-derived translation must be at most 8 mm/s, and gyro yaw rate at most 0.5 degrees/s. These are the existing stationary thresholds in `heading_control_config`. The storage routine waits for a 0.25-second confirmed stopped interval and accepts only readings acquired after both that stop began and the reference stage began. These conditions gate the reference itself, not motion between positions. Axes without an eligible stopped reference are kept unchanged.
+
+The same stop/sample-age rule now applies to ordinary Navigation initialization, final-goal odometry commits, and the older corner tape test's reference. A pending reference while moving waits without applying a reset. Navigation's final settle stops the command before checking the measured stop; driving assistance remains independent. Start heading is assigned once from the declared placement with a relative gyro offset; later storage references preserve that heading offset and never copy raw yaw into the arena pose.
+
+Validation uses Debug/Release builds, compile-time detection/route/stationary-policy checks, and static dashboard bounds/overlap checks. No robot simulation, deployment, or physical actuation is performed by the coding agent. Project 7 is unchanged.
+
+## Compact dashboard layout (P8-r49)
 
 Every tab stays within **8 columns x 4 rows**, with no overlapping widgets. Buttons are one row high, ordinary values use two columns, and short boolean indicators use one. Servo controls occupy only six columns and one row. After deploying, reopen Shuffleboard to load the revised widget names and positions; the robot clears stale dashboard metadata at startup.
 
@@ -98,7 +126,7 @@ A completed reference survives enabling Autonomous. Returning to Start is ordina
 
 On **Navigation**, choose **Goal** or **Custom** and edit final X/Y/heading. Named goals use the configured default guides when **Edit route** is off. To override, enable that toggle and enter zero or more **Guides x,y,deg; ...** as `x,y,heading; x,y,heading`; only an explicitly edited empty list requests direct travel. Custom destinations always use the edited list. Old `x,y` entries inherit the preceding heading. Up to 32 intermediate poses are supported. All distances are millimeters; headings are degrees.
 
-Heading zero is north (+Y); +90 is west, -90 east and +/-180 south. There are five named poses:
+Heading zero is north (+Y); +90 is west, -90 east and +/-180 south. There are six named poses:
 
 | Saved goal | X (mm) | Y (mm) | Heading (deg) |
 | --- | --- | --- | --- |
@@ -106,9 +134,10 @@ Heading zero is north (+Y); +90 is west, -90 east and +/-180 south. There are fi
 | Storage left | 300 | 1700 | -90 |
 | Delivery right | 1700 | 400 | 90 |
 | Delivery left | 300 | 400 | 0 |
-| Start | 950 | 900 | -90 |
+| Start | 1000 | 900 | -90 |
+| ST1 (Storage tape 1) | 500 | 1760 | -90 |
 
-Initialize once at the actual starting pose. After **Goal reached**, choose any of the other four named goals and press **Go to goal** again. Returning to **Start** is ordinary navigation: selecting it does not reset odometry or gyro. Consecutive moves retain the sensor-assisted driving offset on any axis that could not receive a stationary global update at the preceding arrival.
+Initialize once at the actual starting pose. After **Goal reached**, choose any of the other named goals and press **Go to goal** again. Returning to **Start** is ordinary navigation: selecting it does not reset odometry or gyro. Consecutive moves retain the sensor-assisted driving offset on any axis that could not receive a stationary global update at the preceding arrival.
 
 Two shared intermediate poses are defined once in `navigation_config::INTERMEDIATES` in `RobotConfig.h`: **Intermediate left `(500,900,-90)`** and **Intermediate right `(1500,900,-90)`**. `ROUTES` contains their IDs, rather than repeated coordinates; rows are sources and columns are destinations in the `GOALS` order above.
 
@@ -152,7 +181,7 @@ The tape-test XY controller reads `position_control_config`; Navigation uses its
 
 This first version uses the four known outer arena walls plus the additional reference planes entered at initialization. It is sensor-assisted localization against known coordinates; it does not learn unknown obstacles as a SLAM system.
 
-The updated drawing's written restricted-region dimensions are recorded in `arena_config`: upper 230 x 780 mm, bottom band 2000 x 230 mm, and lower central strip 30 x 370 mm. The divider centreline is X=1000 mm; the lower strip spans X=985..1015 mm. Start remains at X=950 mm, independently of that centreline, accounting for the manipulator. These are scene descriptions, not new route vetoes or obstacles inferred from floor tape.
+The updated drawing's written restricted-region dimensions are recorded in `arena_config`: upper 230 x 780 mm, bottom band 2000 x 230 mm, and lower central strip 30 x 370 mm. The divider centreline is X=1000 mm; the lower strip spans X=985..1015 mm. Start is now X=1000 mm, as requested for the storage test. These are scene descriptions, not new route vetoes or obstacles inferred from floor tape.
 
 The horizontal wooden wall below the upper region is separate from that restricted region. Its finite reference uses X=700..1300 mm (600 mm centred on X=1000), with faces Y=1200/1220 mm. These remain editable estimates based on the drawing and the user's approximate confirmation. `HORIZONTAL_WALL_REFERENCE_ENABLED` is now **true**. Only beams that intersect its actual span can reference it; beams passing its ends can still reference outer walls. The usual valid/fresh-reading and discrepancy checks apply, including sensor mount offsets and acquisition-time heading. This adds no sensor-required stop or clearance failure.
 
@@ -224,7 +253,7 @@ Any motor output, encoder movement, acceleration, large yaw step, invalid sample
 This is an explicit stationary-heading observation, not proof that the IMU has been calibrated. It assumes the robot is resting on the court with working encoders. If lifted/carried or the encoders are disconnected, a very slow physical rotation may be indistinguishable from drift; disable stabilization for those conditions. Real manual rolling rotation is detected through the wheel counts, subject to encoder resolution. Drift during active motion still requires proper sensor calibration or an independent heading reference.
 
 Motion's three yaw values are raw / arena reference / stationary correction; the controlled angle is raw minus correction plus reference. Sensing's Gyro status adds 'stationary correction' when this observation is active. There is no extra dashboard tab or task gate. No simulations are executed; physical smoothness and the 40 deg/s breakaway setting require evaluation on the installed robot.
-## Lift height, warm-up and servos (P8-r48)
+## Lift height, warm-up and servos (P8-r49)
 
 | Component | Physical connection | Software/control |
 | --- | --- | --- |
@@ -286,7 +315,7 @@ The method returns false if the mode is not attached/enabled Teleop or an Autono
 
 ### First physical evaluation
 
-1. Deploy project 8 and check **Lift status P8-r48**. While Disabled, verify the two pressed indicators match the actual switches.
+1. Deploy project 8 and check **Lift status P8-r49**. While Disabled, verify the two pressed indicators match the actual switches.
 2. Enable Teleop or Autonomous, press **Calibrate lift**, and let both full cycles finish. Confirm each contact stops M3, constant movement duties are +40/-30, Calibration passes reaches 4/4 and Zero known is true. It then raises with the normal controller to the default 200 mm target; At height becomes true once the upper switch is pressed and settled.
 3. Enter **50 mm**, press Go to height, and observe height/error/PWM. Check that PWM changes during acceleration and approach, then reaches zero within the configured tolerance. Evaluate other heights only after confirming the first controlled move behaves correctly.
 4. Test Stop lift and Disable during a move, and confirm manual D-pad release stops the lift. Verify the opposite direction can retreat from an active limit.

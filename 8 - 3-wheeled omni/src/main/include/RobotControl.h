@@ -178,6 +178,10 @@ class RobotSubsystem : public frc2::SubsystemBase {
   void InitializeTapeDashboard();
   void InitializeLiftDashboard();
   void InitializeServoDashboard();
+  void InitializeStorageTestDashboard();
+  void UpdateStorageTest(double now,double dt,bool start,bool stop);
+  bool StorageTestRunning() const;
+  void StopStorageTest(const std::string& status);
   void UpdateLift(double now);
   void UpdateTeleopServos();
   void UpdateStartingAreaSelection();
@@ -186,12 +190,21 @@ class RobotSubsystem : public frc2::SubsystemBase {
   void UpdateSonarPoll(double now);
   void UpdateTapeRoutine(double now,double dt,bool startLeft,bool startRight,bool stop);
   NavigationInput NavigationSample(double now,double dt,bool referenceOnly=false);
-  void UpdateNavigation(double now,double dt,bool reference,bool go);
+  void UpdateNavigation(double now,double dt,bool reference,bool go,unsigned referenceMask=0xF);
 
   Hardware hardware_;
   Localization localization_{&hardware_};
   TapeAlignmentRoutine tapeRoutine_;
   GoalNavigationRoutine navigation_;
+  enum class StorageStage { Idle, StartReference, ToStorage, StorageReference, ToST1,
+    ST1Reference, Scan, FinalReference, Complete, Stopped, Fault };
+  StorageStage storageStage_=StorageStage::Idle;
+  StorageTapeScan storageScan_;
+  nt::NetworkTableEntry startStorageTest_,stopStorageTest_;
+  double storageStageTime_=0;
+  bool storageReferenceStarted_=false,storageStartPoseApplied_=false;
+  std::string storageStatus_="Place at Start (1000,900,-90); enable Auto, then Run";
+  std::string storageReferenceStatus_="No reference requested";
   bool navigationSelected_=false;
   nt::NetworkTableEntry initializePose_,goToGoal_,stopNavigation_,goalX_,goalY_,goalHeading_;
   nt::NetworkTableEntry intermediatePoses_,useEditedRoute_,initialX_,initialY_,initialHeading_;
@@ -222,6 +235,7 @@ class RobotSubsystem : public frc2::SubsystemBase {
   CobraCheck cobraCheck_;
   double lastLoopTime_=0;
   double controlDt_=localization_config::CONTROL_PERIOD_S;
+  double driveStoppedSince_=-1;
   double peakControlDt_=0;
   double lastSensorTime_=-1;
   IrReading irReading_[localization_config::IR_COUNT];

@@ -236,7 +236,7 @@ void EncoderGyroOdometryChecks() {
   REQUIRE_ARENA(Near(autonomous.Pose().headingRad,0));
 }
 TapeRoutineInput TapeInput() {
-  TapeRoutineInput in;
+  TapeRoutineInput in; in.driveOutputsZero=true; in.stoppedSince=0;
   in.motion={{950,900,0},0,0.02,true,false,false,0}; // pre-reference pose is deliberately unrelated
   in.leftRangeMM=250; in.rearRangeMM=100;
   in.leftTime=in.rearTime=in.cobraTime=0;
@@ -518,7 +518,7 @@ void FixedCobraRejectsDisconnectedAndInvalidReadings() {
 // Exercise the real mixer and whole-percent CAN conversion with independent
 // chassis equations. Motor lag and the real 15% electrical floor are included.
 NavigationInput MvpReference(GoalNavigationRoutine& nav) {
-  NavigationInput in;
+  NavigationInput in; in.driveOutputsZero=true; in.stoppedSince=0;
   in.motion={{950,900,0},0.1,0.02,true,false,false,0};
   in.rangeMM[0]=190; in.rangeMM[1]=277; in.valid[0]=in.valid[1]=true;
   in.stamp[0]=in.stamp[1]=0.1;
@@ -530,7 +530,7 @@ NavigationInput MvpReference(GoalNavigationRoutine& nav) {
   return in;
 }
 void MvpStartReferenceAndStop() {
-  GoalNavigationRoutine nav; NavigationInput in;
+  GoalNavigationRoutine nav; NavigationInput in; in.driveOutputsZero=true; in.stoppedSince=0;
   REQUIRE_ARENA(!nav.StartGoal({250,700,0},in));
   PoseInitialization settings; settings.xMM="0"; settings.yMM="0"; settings.headingDeg="0";
   REQUIRE_ARENA(nav.InitializePose(settings)); in.motion={{0,0,0},0.1,0.02,true,false,false,0};
@@ -557,7 +557,7 @@ void MvpStartReferenceAndStop() {
 // Clear-floor tests of the real odometry, controller, electrical mapping and
 // motor lag. An operator, not this MVP, chooses obstacle-free arena segments.
 void FlexibleInitializationChecks() {
-  NavigationInput in; in.motion={{333,444,0.3},1,0.02,true,false,false,0};
+  NavigationInput in; in.driveOutputsZero=true; in.stoppedSince=0; in.motion={{333,444,0.3},1,0.02,true,false,false,0};
   GoalNavigationRoutine nav; PoseInitialization settings;
   settings.headingDeg="-90";
   REQUIRE_ARENA(nav.InitializePose(settings)); nav.Update(in);
@@ -777,7 +777,7 @@ void RangeCorrectionsUseEachBeamHeadingAndMount() {
       {500/c-60,700/c-173,1500/c-60,500/0.5-171.6},
       {500/s-60,500/s-173,700/s-60,1300/s-171.6}};
   for (int row=0;row<6;++row) {
-    GoalNavigationRoutine nav; NavigationInput in;
+    GoalNavigationRoutine nav; NavigationInput in; in.driveOutputsZero=true; in.stoppedSince=0;
     const double h=robot_geometry::Radians(degrees[row]);
     in.motion={{500,700,h},1,0.02,true,false,false,robot_geometry::Radians(20)};
     PoseInitialization settings; settings.headingDeg=std::to_string(degrees[row]);

@@ -71,11 +71,25 @@ std::string GoalNavigationRoutine::DefaultIntermediates(int source,int destinati
   if (source<0 || source>=navigation_config::GOAL_COUNT || destination<0 || destination>=navigation_config::GOAL_COUNT) return {};
   std::ostringstream poses;
   bool first=true;
-  for (const int guide:navigation_config::ROUTES[source][destination].guide) {
-    if (guide==navigation_config::NO_GUIDE) continue;
-    const auto& pose=navigation_config::INTERMEDIATES[guide];
+  const auto append=[&](const navigation_config::GoalPreset& pose) {
     if (!first) poses<<';';
     poses<<pose.xMM<<','<<pose.yMM<<','<<pose.headingDeg; first=false;
+  };
+  // ST1 is above the horizontal wall with the manipulator pointing east.
+  // Enter/leave its new routes through Storage left's clear west corridor.
+  if (source==navigation_config::STORAGE_TAPE_1 && destination!=navigation_config::STORAGE_TAPE_1 &&
+      destination!=navigation_config::STORAGE_LEFT) {
+    append(navigation_config::GOALS[navigation_config::STORAGE_LEFT]);
+    append(storage_test_config::WEST_CLEARANCE);
+  }
+  for (const int guide:navigation_config::ROUTES[source][destination].guide) {
+    if (guide==navigation_config::NO_GUIDE) continue;
+    append(navigation_config::INTERMEDIATES[guide]);
+  }
+  if (destination==navigation_config::STORAGE_TAPE_1 && source!=navigation_config::STORAGE_TAPE_1 &&
+      source!=navigation_config::STORAGE_LEFT) {
+    append(storage_test_config::WEST_CLEARANCE);
+    append(navigation_config::GOALS[navigation_config::STORAGE_LEFT]);
   }
   return poses.str();
 }
@@ -302,6 +316,16 @@ void GoalNavigationRoutine::CorrectFromWalls(NavigationInput& in) {
   wallStatus_=std::string("Wall support: X ")+(x?"active":"unavailable")+", Y "+(y?"active":"unavailable")+
       "; other motion uses encoder + gyro";
 }
+bool GoalNavigationRoutine::StationaryForReference(const NavigationInput& in) {
+  return std::isfinite(in.stoppedSince) && in.stoppedSince>=0 && in.stoppedSince<=in.motion.now &&
+      StationaryForReference(in.driveOutputsZero,in.forwardMMps,in.leftMMps,in.motion.yawRateRadps);
+}
+RobotPose GoalNavigationRoutine::ObserveDrivingPose(const NavigationInput& input) {
+  NavigationInput in=input;
+  positionCorrection_={0,0};
+  if (HealthyMotion(in)) { CorrectFromWalls(in); controlPose_=in.motion.pose; }
+  return controlPose_;
+}
 void GoalNavigationRoutine::Update(const NavigationInput& input) {
   NavigationInput in=input;
   positionCorrection_={0,0};
@@ -310,6 +334,10 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
   if (!IsRunning()) return;
   if (state_==State::Reference) {
     if (!HealthyMotion(in)) { status_=initializationStatus_="Reference waiting: "+MotionIssue(in); return; }
+    if (!StationaryForReference(in)) {
+      poseResetPending_=false;
+      status_=initializationStatus_="Reference pending: waiting for chassis to stop"; return;
+    }
     requestedPose_=m.pose;
     if (initialHeadingPending_) requestedPose_.headingRad=initialHeading_;
     poseResetPending_=initialHeadingPending_;
@@ -324,7 +352,8 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
       const double side=initialWall_[axis]>=seedCoordinate[axis]?1:-1;
       int chosen=-1; double strongest=0,estimate=0;
       for (int sensor=0;sensor<4;++sensor) {
-        if ((used&(1u<<sensor)) || !UsableRange(in,sensor)) continue;
+        if ((used&(1u<<sensor)) || !UsableRange(in,sensor) ||
+            (in.stoppedSince>=0 && in.stamp[sensor]<in.stoppedSince)) continue;
         const auto ray=SensorRay({0,0,h},sensor);
         const double component=side*ray.direction[axis];
         if (component<navigation_config::REFERENCE_MIN_COMPONENT || component<=strongest) continue;
@@ -369,6 +398,7 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
       std::hypot(in.forwardMMps,in.leftMMps)<=heading_control_config::STATIONARY_SPEED_MMPS &&
       std::hypot(worldVX_,worldVY_)<=heading_control_config::STATIONARY_SPEED_MMPS) {
     Stop(); worldVX_=worldVY_=0;
+    if (!StationaryForReference(input)) { settled_=-1; status_="Stopping before final wall reference"; return; }
     if (settled_<0) settled_=m.now;
     status_="Goal pose reached; final settle";
     if (m.now-settled_>=navigation_config::FINAL_SETTLE_S) {
@@ -378,7 +408,9 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
         for (int axis=0;axis<2;++axis) {
           bool usable=rangeSources_[axis]!=0;
           for (int sensor=0;sensor<4;++sensor) if ((rangeSources_[axis]&(1u<<sensor)) && !UsableRange(input,sensor)) usable=false;
-          if (!usable || rangeStamp_[axis]<settled_ || !Fresh(m.now,rangeStamp_[axis],localization_config::SONAR_READING_STALE_S)) continue;
+          if (!usable || rangeStamp_[axis]<settled_ ||
+              (input.stoppedSince>=0 && rangeStamp_[axis]<input.stoppedSince) ||
+              !Fresh(m.now,rangeStamp_[axis],localization_config::SONAR_READING_STALE_S)) continue;
           correction[axis]=rangeTarget_[axis];
           pose[axis]+=correction[axis]-rangeOffset_[axis];
           rangeOffset_[axis]=rangeTarget_[axis]=0;

@@ -117,9 +117,15 @@ void TapeAlignmentRoutine::Begin(const TapeRoutineInput& in) {
   status_=std::string(ApproachName())+"reading left IR and rear sonar";
 }
 void TapeAlignmentRoutine::SampleReference(const TapeRoutineInput& in) {
-  // Independent sensors update at different rates. Use their latest fresh,
-  // valid readings once; no gyro stillness gate, pairing window, sample-count
-  // requirement or reference timeout. Motors remain stopped while waiting.
+  // A pose reference uses measurements from a real stopped interval. This
+  // applies only to the reference phase, never to range-supported travel.
+  if (!std::isfinite(in.stoppedSince) || in.stoppedSince<0 || in.stoppedSince>in.motion.now ||
+      !GoalNavigationRoutine::StationaryForReference(in.driveOutputsZero,in.bodyForwardMMps,in.bodyLeftMMps,in.motion.yawRateRadps)) {
+    status_="Reference pending: waiting for chassis to stop"; return;
+  }
+  if (in.stoppedSince>=0 && (in.leftTime<in.stoppedSince || in.rearTime<in.stoppedSince)) {
+    status_="Waiting for wall readings acquired after stop"; return;
+  }
   if (!in.leftValid || !FreshSample(in.motion.now,in.leftTime,localization_config::SENSOR_STALE_S) ||
       !std::isfinite(in.leftRangeMM) || in.leftRangeMM<localization_config::IR_MIN_RANGE_MM ||
       in.leftRangeMM>localization_config::IR_MAX_RANGE_MM) {
@@ -324,4 +330,56 @@ void TapeAlignmentRoutine::Update(const TapeRoutineInput& in) {
       Fail(state_==State::DriveToPoint?"Waypoint correction stalled: check wheel/encoder response":
           "Tape scan stalled: check wheel/encoder response or configured scan speed");
   }
+}
+
+void StorageTapeScan::Start(const RobotPose& pose,double now) {
+  startPose_=pose; started_=now; activeTime_=travel_=forward_=left_=yaw_=0;
+  running_=true; found_=fault_=false; channel_=-1; heading_.Reset();
+  status_="ST1: robot-right scan; heading -90 deg";
+}
+void StorageTapeScan::Abort() { running_=false; forward_=left_=yaw_=0; heading_.Reset(); status_="Tape search stopped"; }
+void StorageTapeScan::Fail(const std::string& reason) { Abort(); fault_=true; status_=reason; }
+void StorageTapeScan::Update(const MotionInput& m,const double (&levels)[4],bool valid,double stamp) {
+  const double oldForward=forward_,oldLeft=left_,oldYaw=yaw_; forward_=left_=yaw_=0;
+  if (m.stopRequested) { Abort(); return; }
+  if (!running_) return;
+  if (!m.healthy || !robot_geometry::Finite(m.pose) || !std::isfinite(m.now) || !std::isfinite(m.dt) ||
+      !std::isfinite(m.yawRateRadps) || m.dt<=0 || m.dt>localization_config::AUTO_MAX_SAMPLE_GAP_S) {
+    Fail("Tape search: control/IMU unavailable - stopped"); return;
+  }
+  travel_=std::hypot(m.pose.x_MM-startPose_.x_MM,m.pose.y_MM-startPose_.y_MM);
+  const bool fresh=valid && std::isfinite(stamp) && stamp>=started_ && stamp<=m.now &&
+      m.now-stamp<=localization_config::SENSOR_STALE_S;
+  const int detected=DetectedChannel(levels,fresh);
+  if (detected>=0) {
+    channel_=detected; found_=true; running_=false; heading_.Reset();
+    status_="Tape found on CH"+std::to_string(channel_)+" - stopped"; return;
+  }
+  if (travel_>=storage_test_config::SCAN_MAX_TRAVEL_MM || activeTime_>=storage_test_config::SCAN_TIMEOUT_S) {
+    Fail("Tape not found within scan distance/time - stopped"); return;
+  }
+  if (!fresh) { heading_.Reset(); status_="Waiting for fresh valid Cobra data"; return; }
+  for (double level:levels) if (!std::isfinite(level) || level<0 || level>1) {
+    heading_.Reset(); status_="Waiting for valid Cobra levels"; return;
+  }
+  const double step=std::min(m.dt,localization_config::AUTO_MAX_CONTROL_STEP_S);
+  const auto issue=heading_.CheckFeedback(oldYaw,m.yawRateRadps,step);
+  if (!issue.empty()) { Fail(issue); return; }
+  const auto& st1=navigation_config::GOALS[navigation_config::STORAGE_TAPE_1];
+  // Main travel is robot-right (-body left, arena -Y at -90 deg). Valid
+  // range-supported pose can also correct X drift, without rewriting odometry.
+  const double xError=st1.xMM-m.pose.x_MM;
+  const double xVelocity=std::fabs(xError)>storage_test_config::SCAN_X_DEADBAND_MM?
+      std::max(-storage_test_config::SCAN_X_MAX_MMPS,std::min(storage_test_config::SCAN_X_MAX_MMPS,
+          storage_test_config::SCAN_X_KP*xError)):0;
+  const double angle=robot_geometry::ArenaAngle(m.pose.headingRad);
+  const double wantedForward=std::cos(angle)*xVelocity;
+  const double wantedLeft=-storage_test_config::SCAN_SPEED_MMPS-std::sin(angle)*xVelocity;
+  const double df=wantedForward-oldForward,dl=wantedLeft-oldLeft,change=std::hypot(df,dl);
+  const double fraction=change>0?std::min(1.0,storage_test_config::SCAN_ACCEL_MMPS2*step/change):1;
+  forward_=oldForward+df*fraction; left_=oldLeft+dl*fraction;
+  yaw_=heading_.Request(robot_geometry::Wrap(robot_geometry::Radians(st1.headingDeg)-m.pose.headingRad),
+      oldYaw,m.yawRateRadps,step);
+  activeTime_+=m.dt;
+  status_="Scanning robot-right; holding -90 deg";
 }

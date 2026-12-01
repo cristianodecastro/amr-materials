@@ -57,6 +57,8 @@ struct NavigationInput {
   // left IR, rear sonar, right IR, front sonar (same order as sensor mounts).
   double rangeMM[4]={-1,-1,-1,-1},stamp[4]={-1,-1,-1,-1};
   bool valid[4]={false,false,false,false};
+  bool driveOutputsZero=false; // producer must supply observed hardware state
+  double stoppedSince=-1; // runtime-confirmed stop interval; no moving-acquired reference samples
   std::string healthIssue;
 };
 struct PoseInitialization {
@@ -76,6 +78,13 @@ class GoalNavigationRoutine {
   bool StartGoal(RobotPose goal,const NavigationInput& in,const std::string& intermediatePoses="");
   static std::string DefaultIntermediates(int source,int destination);
   void Update(const NavigationInput& in);
+  RobotPose ObserveDrivingPose(const NavigationInput& in); // range support only; never commits odometry
+  static bool StationaryForReference(const NavigationInput& in);
+  static constexpr bool StationaryForReference(bool outputsZero,double forward,double left,double yawRadps) {
+    return outputsZero && std::isfinite(forward) && std::isfinite(left) && std::isfinite(yawRadps) &&
+        forward*forward+left*left<=heading_control_config::STATIONARY_SPEED_MMPS*heading_control_config::STATIONARY_SPEED_MMPS &&
+        std::fabs(yawRadps)<=heading_control_config::STATIONARY_YAW_DPS*robot_geometry::PI/180;
+  }
   void Abort();
   void Fail(const std::string& message);
   State GetState() const { return state_; }
@@ -136,6 +145,41 @@ class GoalNavigationRoutine {
 };
 enum class TapeApproach { FromLeft, FromRight };
 
+// Short body-right search after arrival at ST1. It stops on detection; it does
+// not reuse the older corner-origin tape approach or perform tape centring.
+class StorageTapeScan {
+ public:
+  void Start(const RobotPose& pose,double now);
+  void Update(const MotionInput& motion,const double (&blackLevel)[4],bool valid,double stamp);
+  void Abort();
+  bool Running() const { return running_; }
+  bool Found() const { return found_; }
+  bool Fault() const { return fault_; }
+  int Channel() const { return channel_; }
+  double Forward() const { return forward_; }
+  double Left() const { return left_; }
+  double Yaw() const { return yaw_; }
+  double TravelMM() const { return travel_; }
+  const std::string& Status() const { return status_; }
+  static constexpr int DetectedChannel(const double (&level)[4],bool valid) {
+    if (!valid) return -1;
+    for (int i=0;i<4;++i) {
+      if (!(level[i]>=0 && level[i]<=1)) return -1;
+    }
+    for (int i=0;i<4;++i)
+      if ((storage_test_config::TAPE_CHANNEL_MASK&(1u<<i)) && level[i]>=storage_test_config::TAPE_BLACK_LEVEL) return i;
+    return -1;
+  }
+ private:
+  void Fail(const std::string& reason);
+  RobotPose startPose_{0,0,0};
+  HeadingMotionControl heading_;
+  double started_=0,activeTime_=0,travel_=0,forward_=0,left_=0,yaw_=0;
+  bool running_=false,found_=false,fault_=false;
+  int channel_=-1;
+  std::string status_="Not started";
+};
+
 struct TapeRoutineInput {
   MotionInput motion;
   double leftRangeMM=-1,rearRangeMM=-1,leftTime=-1,rearTime=-1,cobraTime=-1;
@@ -143,6 +187,8 @@ struct TapeRoutineInput {
   LineReading line;
   double blackLevel[4]={-1,-1,-1,-1}; // CH0 leftmost -> CH3 rightmost
   double bodyForwardMMps=0,bodyLeftMMps=0;
+  bool driveOutputsZero=false;
+  double stoppedSince=-1;
   TapeApproach approach=TapeApproach::FromLeft; // latched only on accepted Start
 };
 

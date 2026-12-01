@@ -1,4 +1,5 @@
 #include "TeleopControl.h"
+#include "Autonomous.h"
 #include <limits>
 
 namespace {
@@ -290,3 +291,29 @@ constexpr bool ServoIndependentPressesAndModeGates() {
   return c.TargetDegrees(0)==servo_config::MIN_DEG;
 }
 static_assert(ServoIndependentPressesAndModeGates(),"Triangle toggles; L1/R1 are independent edge steps, clamped and Teleop-gated");
+
+static_assert(localization_config::START_X_MM==1000 && localization_config::START_Y_MM==900 &&
+              localization_config::START_HEADING_DEG==-90,"Storage test begins at the declared Start pose facing east");
+static_assert(navigation_config::GOALS[navigation_config::STORAGE_TAPE_1].xMM==500 &&
+              navigation_config::GOALS[navigation_config::STORAGE_TAPE_1].yMM==1760 &&
+              navigation_config::GOALS[navigation_config::STORAGE_TAPE_1].headingDeg==-90,"ST1 is the supplied storage-tape approach pose");
+constexpr bool StorageTestRouteAndDetectionContract() {
+  for (int source=0;source<navigation_config::GOAL_COUNT;++source)
+    for (int target=0;target<navigation_config::GOAL_COUNT;++target)
+      for (int guide:navigation_config::ROUTES[source][target].guide)
+        if (guide<navigation_config::NO_GUIDE || guide>navigation_config::RIGHT_GUIDE) return false;
+  if (navigation_config::ROUTES[navigation_config::START][navigation_config::STORAGE_LEFT].guide[0]!=navigation_config::LEFT_GUIDE ||
+      navigation_config::ROUTES[navigation_config::STORAGE_LEFT][navigation_config::STORAGE_TAPE_1].guide[0]!=navigation_config::NO_GUIDE) return false;
+  const double white[4]={0,0,0,0},tape[4]={0,0,0,1},invalid[4]={0,0,-1,1};
+  return StorageTapeScan::DetectedChannel(white,true)==-1 && StorageTapeScan::DetectedChannel(tape,false)==-1 &&
+      StorageTapeScan::DetectedChannel(invalid,true)==-1 && StorageTapeScan::DetectedChannel(tape,true)==3;
+}
+static_assert(StorageTestRouteAndDetectionContract(),"Start uses the left guide, Storage left -> ST1 is direct, and only valid normalized black samples detect tape");
+
+static_assert(GoalNavigationRoutine::StationaryForReference(true,0,0,0) &&
+              !GoalNavigationRoutine::StationaryForReference(false,0,0,0) &&
+              !GoalNavigationRoutine::StationaryForReference(true,heading_control_config::STATIONARY_SPEED_MMPS+1,0,0) &&
+              !GoalNavigationRoutine::StationaryForReference(true,0,heading_control_config::STATIONARY_SPEED_MMPS+1,0) &&
+              !GoalNavigationRoutine::StationaryForReference(true,0,0,(heading_control_config::STATIONARY_YAW_DPS+1)*robot_geometry::PI/180) &&
+              !GoalNavigationRoutine::StationaryForReference(true,std::numeric_limits<double>::infinity(),0,0),
+              "A global reference requires zero chassis PWM plus finite stationary encoder translation and gyro yaw");
