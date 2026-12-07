@@ -53,14 +53,14 @@ Sonars use FlexDIO 2/3 front and 0/1 rear (even trigger, odd echo). IR sensors u
 
 Basic teleoperated driving and on-demand photo capture are retained. The inactive project-7 arena mission/planner, simple tasks, colour classification/calibration, Cobra recapture/file persistence, and obsolete lift/servo code are removed. The M3 lift and basic Teleop servo controls are reintroduced independently as described below. Build and vendor configuration remain unchanged.
 
-## Start -> Storage left -> ST1 tape test (P8-r49)
+## Start -> Storage left -> ST1 tape test (P8-r50)
 
 Place the robot at **Start (1000,900,-90 degrees)**, physically facing arena **+X/east**. Heading 0 degrees remains north (+Y); -90 is east. Deploy project 8, reopen Shuffleboard, select and enable Autonomous in Studica Control Station, then open **Storage test** and press **Run storage test**. A press while Disabled or Teleop does not queue a later start. Stop, Disable or a mode change cancels the run; it never resumes automatically. Another start while running is ignored.
 
 The fixed sequence is:
 
 1. Stop and reference at Start, using usable rear-sonar readings of the **west wall X=0**, and left-IR readings of the **south face of the horizontal wall Y=1200**. These physical wall views must be unobstructed. The declared Start X/Y/heading is installed only after a measured stop, as the known placement baseline; available stopped wall readings refine X/Y.
-2. Follow **Intermediate left (500,900,-90)**, then **West clearance (300,900,-90)**, to **Storage left (300,1700,-90)**. The clearance pose keeps the east-pointing front manipulator west of the horizontal wall before travelling north; it is in `storage_test_config::WEST_CLEARANCE`.
+2. Go directly from Start to **West clearance (300,900,-90)**, then to **Storage left (300,1700,-90)**. The collinear Intermediate left (500,900,-90) is omitted from this test; its shared preset remains available for other transfers. The clearance pose keeps the east-pointing front manipulator west of the horizontal wall before travelling north; it is in `storage_test_config::WEST_CLEARANCE`.
 3. Stop and reference at Storage left using rear sonar to **X=0** and left IR to the **north outer wall Y=2000**. Continue directly to **ST1 (500,1760,-90)** and take the same stopped wall references there.
 4. Keep facing **+X at -90 degrees** and scan **robot-right**, which at this heading means **arena -Y/south**. Default requested scan speed is 60 mm/s, with an 80 mm/s^2 ramp and the existing drive PWM floor. Actual low-speed motion must be evaluated on the robot. A small bounded X correction holds the scan corridor using the sensor-assisted driving pose, with 10 mm deadband, gain 1.0 and 30 mm/s cap. This does not write global odometry during scanning.
 5. Stop on the **first fresh, valid normalized black-tape reading on any enabled Cobra channel CH0..CH3**. The configured black threshold is 0.55 and channel mask is 0xF. Equal white values do not count as tape. This test does not centre the line or continue to pickup. After stopping, take a final optional wall reference and remain stopped. The detected channel is displayed.
@@ -81,7 +81,7 @@ The same stop/sample-age rule now applies to ordinary Navigation initialization,
 
 Validation uses Debug/Release builds, compile-time detection/route/stationary-policy checks, and static dashboard bounds/overlap checks. No robot simulation, deployment, or physical actuation is performed by the coding agent. Project 7 is unchanged.
 
-## Compact dashboard layout (P8-r49)
+## Compact dashboard layout (P8-r50)
 
 Every tab stays within **8 columns x 4 rows**, with no overlapping widgets. Buttons are one row high, ordinary values use two columns, and short boolean indicators use one. Servo controls occupy only six columns and one row. After deploying, reopen Shuffleboard to load the revised widget names and positions; the robot clears stale dashboard metadata at startup.
 
@@ -253,7 +253,7 @@ Any motor output, encoder movement, acceleration, large yaw step, invalid sample
 This is an explicit stationary-heading observation, not proof that the IMU has been calibrated. It assumes the robot is resting on the court with working encoders. If lifted/carried or the encoders are disconnected, a very slow physical rotation may be indistinguishable from drift; disable stabilization for those conditions. Real manual rolling rotation is detected through the wheel counts, subject to encoder resolution. Drift during active motion still requires proper sensor calibration or an independent heading reference.
 
 Motion's three yaw values are raw / arena reference / stationary correction; the controlled angle is raw minus correction plus reference. Sensing's Gyro status adds 'stationary correction' when this observation is active. There is no extra dashboard tab or task gate. No simulations are executed; physical smoothness and the 40 deg/s breakaway setting require evaluation on the installed robot.
-## Lift height, warm-up and servos (P8-r49)
+## Lift height, warm-up and servos (P8-r50)
 
 | Component | Physical connection | Software/control |
 | --- | --- | --- |
@@ -315,7 +315,7 @@ The method returns false if the mode is not attached/enabled Teleop or an Autono
 
 ### First physical evaluation
 
-1. Deploy project 8 and check **Lift status P8-r49**. While Disabled, verify the two pressed indicators match the actual switches.
+1. Deploy project 8 and check **Lift status P8-r50**. While Disabled, verify the two pressed indicators match the actual switches.
 2. Enable Teleop or Autonomous, press **Calibrate lift**, and let both full cycles finish. Confirm each contact stops M3, constant movement duties are +40/-30, Calibration passes reaches 4/4 and Zero known is true. It then raises with the normal controller to the default 200 mm target; At height becomes true once the upper switch is pressed and settled.
 3. Enter **50 mm**, press Go to height, and observe height/error/PWM. Check that PWM changes during acceleration and approach, then reaches zero within the configured tolerance. Evaluate other heights only after confirming the first controlled move behaves correctly.
 4. Test Stop lift and Disable during a move, and confirm manual D-pad release stops the lift. Verify the opposite direction can retreat from an active limit.

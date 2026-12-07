@@ -445,7 +445,7 @@ void RobotSubsystem::UpdateSonarPoll(double now) {
 // use explicit display precision; editable entries retain their original types.
 void RobotSubsystem::InitializeLiftDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Lift");
-  tab.AddString("Lift status P8-r49",[this] {
+  tab.AddString("Lift status P8-r50",[this] {
     return liftNotice_.empty()?std::string(liftPosition_.Status()):liftNotice_;
   }).WithPosition(0,0).WithSize(4,1);
   tab.AddString("Calibration",[this] { return std::string(liftCalibration_.Status()); })
@@ -493,7 +493,7 @@ void RobotSubsystem::InitializeServoDashboard() {
 }
 void RobotSubsystem::InitializeMotionDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Motion");
-  tab.AddString("Drive status P8-r49",[this] {
+  tab.AddString("Drive status P8-r50",[this] {
     if (hardware_.HasDriveFault()) return hardware_.GetDriveStatus();
     if (frc::RobotState::IsAutonomous()) return std::string("Autonomous drive");
     return std::string(teleopDrive_.GetStatus());
@@ -560,7 +560,7 @@ void RobotSubsystem::InitializeSensingDashboard() {
 }
 void RobotSubsystem::InitializeTapeDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Tape test");
-  tab.AddString("Tape status P8-r49",[this] {
+  tab.AddString("Tape status P8-r50",[this] {
     return !navigationSelected_ && !routineNotice_.empty()?routineNotice_:std::string(tapeRoutine_.GetStatus());
   }).WithPosition(0,0).WithSize(6,1);
   stopTape_=tab.Add("Stop tape",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
@@ -601,7 +601,7 @@ void RobotSubsystem::UpdateStartingAreaSelection() {
 
 void RobotSubsystem::InitializeNavigationDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Navigation");
-  tab.AddString("Navigation status P8-r49",[this] {
+  tab.AddString("Navigation status P8-r50",[this] {
     const bool reference=navigation_.GetState()==GoalNavigationRoutine::State::Reference || !navigation_.HasReference();
     std::string status=navigationSelected_ && !routineNotice_.empty()?routineNotice_:
         (reference?navigation_.InitializationStatus():navigation_.Status());
@@ -735,13 +735,14 @@ void RobotSubsystem::UpdateStorageTest(double now,double dt,bool start,bool stop
   const auto driveGoal=[&](int source,int destination,StorageStage stage,const std::string& status) {
     const auto& goal=navigation_config::GOALS[destination];
     auto in=NavigationSample(now,dt);
-    std::string guides=GoalNavigationRoutine::DefaultIntermediates(source,destination);
+    std::string guides;
     if (source==navigation_config::START && destination==navigation_config::STORAGE_LEFT) {
       const auto& clearance=storage_test_config::WEST_CLEARANCE;
       std::ostringstream extra; extra<<clearance.xMM<<','<<clearance.yMM<<','<<clearance.headingDeg;
-      if (!guides.empty()) guides+=';';
-      guides+=extra.str();
-    }
+      // Start -> clearance already passes the old left guide on the same Y
+      // and heading, so only the actual turn/clearance waypoint is needed.
+      guides=extra.str();
+    } else guides=GoalNavigationRoutine::DefaultIntermediates(source,destination);
     if (!navigation_.StartGoal({goal.xMM,goal.yMM,robot_geometry::Radians(goal.headingDeg)},in,guides)) {
       fail(navigation_.Status()); return;
     }
@@ -826,7 +827,7 @@ void RobotSubsystem::UpdateStorageTest(double now,double dt,bool start,bool stop
     storageStatus_=navigation_.InitializationStatus(); return;
   }
   if (storageStage_==StorageStage::StartReference)
-    driveGoal(navigation_config::START,navigation_config::STORAGE_LEFT,StorageStage::ToStorage,"To Storage left via Intermediate left");
+    driveGoal(navigation_config::START,navigation_config::STORAGE_LEFT,StorageStage::ToStorage,"To Storage left via West clearance");
   else if (storageStage_==StorageStage::StorageReference)
     driveGoal(navigation_config::STORAGE_LEFT,navigation_config::STORAGE_TAPE_1,StorageStage::ToST1,"To ST1");
   else if (storageStage_==StorageStage::ST1Reference) {
@@ -840,7 +841,7 @@ void RobotSubsystem::UpdateStorageTest(double now,double dt,bool start,bool stop
 }
 void RobotSubsystem::InitializeStorageTestDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Storage test");
-  tab.AddString("Storage test P8-r49",[this] { return storageStatus_; }).WithPosition(0,0).WithSize(6,1);
+  tab.AddString("Storage test P8-r50",[this] { return storageStatus_; }).WithPosition(0,0).WithSize(6,1);
   stopStorageTest_=tab.Add("Stop",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
       .WithPosition(6,0).WithSize(2,1).GetEntry();
   startStorageTest_=tab.Add("Run storage test",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
