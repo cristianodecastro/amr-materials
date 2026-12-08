@@ -1,7 +1,7 @@
 #include "Autonomous.h"
 #include <cmath>
 #include <algorithm>
-#include <sstream>
+
 
 namespace {
 bool Fresh(double now,double stamp,double stale) {
@@ -35,68 +35,8 @@ RangeRay SensorRay(const RobotPose& pose,int sensor) {
   return {{pose.x_MM+co*mount.mountX_MM-si*mount.mountY_MM,pose.y_MM+si*mount.mountX_MM+co*mount.mountY_MM},
       {std::cos(beam),std::sin(beam)}};
 }
-std::string Trim(const std::string& text) {
-  const auto first=text.find_first_not_of(" \t\r\n");
-  return first==std::string::npos?"":text.substr(first,text.find_last_not_of(" \t\r\n")-first+1);
-}
-bool OptionalCoordinate(const std::string& text,bool& known,double& value) {
-  const auto clean=Trim(text); known=!clean.empty() && clean!="-";
-  if (!known) return true;
-  std::istringstream input(clean);
-  if (!(input>>value) || !std::isfinite(value)) return false;
-  input>>std::ws; return input.eof();
-}
-bool ReadIntermediatePoses(const std::string& text,double heading,std::vector<RobotPose>& points) {
-  std::istringstream list(text); std::string item;
-  while (std::getline(list,item,';')) {
-    if (item.find_first_not_of(" \t\r\n")==std::string::npos) continue;
-    std::istringstream values(item); RobotPose p; char separator;
-    if (!(values>>p.x_MM>>separator>>p.y_MM) || separator!=',' || !std::isfinite(p.x_MM) || !std::isfinite(p.y_MM) ||
-        p.x_MM<0 || p.y_MM<0 || p.x_MM>localization_config::ARENA_WIDTH_MM || p.y_MM>localization_config::ARENA_HEIGHT_MM) return false;
-    values>>std::ws;
-    if (!values.eof()) {
-      double degrees;
-      if (!(values>>separator>>degrees) || separator!=',' || !std::isfinite(degrees)) return false;
-      heading=robot_geometry::Wrap(robot_geometry::Radians(degrees)); values>>std::ws;
-    }
-    if (!values.eof() || points.size()>=navigation_config::MAX_INTERMEDIATE_POINTS) return false;
-    p.headingRad=heading; // legacy x,y entries inherit the preceding heading
-    points.push_back(p);
-  }
-  return true;
-}
 }
 void GoalNavigationRoutine::Enter() { *this=GoalNavigationRoutine{}; }
-std::string GoalNavigationRoutine::DefaultIntermediates(int source,int destination) {
-  if (source<0 || source>=navigation_config::GOAL_COUNT || destination<0 || destination>=navigation_config::GOAL_COUNT) return {};
-  std::ostringstream poses;
-  bool first=true;
-  const auto append=[&](const navigation_config::GoalPreset& pose) {
-    if (!first) poses<<';';
-    poses<<pose.xMM<<','<<pose.yMM<<','<<pose.headingDeg; first=false;
-  };
-  if (source==navigation_config::START && destination==navigation_config::STORAGE_LEFT) {
-    append(position_driver_config::WEST_CLEARANCE);
-    return poses.str();
-  }
-  // ST1 is above the horizontal wall with the manipulator pointing east.
-  // Enter/leave its new routes through Storage left's clear west corridor.
-  if (source==navigation_config::STORAGE_TAPE_1 && destination!=navigation_config::STORAGE_TAPE_1 &&
-      destination!=navigation_config::STORAGE_LEFT) {
-    append(navigation_config::GOALS[navigation_config::STORAGE_LEFT]);
-    append(position_driver_config::WEST_CLEARANCE);
-  }
-  for (const int guide:navigation_config::ROUTES[source][destination].guide) {
-    if (guide==navigation_config::NO_GUIDE) continue;
-    append(navigation_config::INTERMEDIATES[guide]);
-  }
-  if (destination==navigation_config::STORAGE_TAPE_1 && source!=navigation_config::STORAGE_TAPE_1 &&
-      source!=navigation_config::STORAGE_LEFT) {
-    append(position_driver_config::WEST_CLEARANCE);
-    append(navigation_config::GOALS[navigation_config::STORAGE_LEFT]);
-  }
-  return poses.str();
-}
 void GoalNavigationRoutine::Abort() { Stop(); poseResetPending_=false; state_=State::Aborted; status_="Stopped"; }
 void GoalNavigationRoutine::Fail(const std::string& message) { Stop(); poseResetPending_=false; state_=State::Fault; status_=message; }
 bool GoalNavigationRoutine::InitializePose(const PoseInitialization& settings) {
@@ -104,16 +44,17 @@ bool GoalNavigationRoutine::InitializePose(const PoseInitialization& settings) {
   Stop(); positionCorrection_={0,0}; referenced_=false; state_=State::Unreferenced;
   poseResetPending_=false; initialHeadingPending_=false;
   const auto reject=[this](const std::string& message) { status_=initializationStatus_=message; return false; };
-  bool axis[2],heading; double wall[2]={},degrees=0;
-  if (!OptionalCoordinate(settings.xMM,axis[0],wall[0]) || !OptionalCoordinate(settings.yMM,axis[1],wall[1]) ||
-      !OptionalCoordinate(settings.headingDeg,heading,degrees))
-    return reject("Wall X/Y and heading: finite number or '-'");
+  const double wall[2]={settings.xMM,settings.yMM};
   for (int i=0;i<2;++i) {
     const double limit=i==0?localization_config::ARENA_WIDTH_MM:localization_config::ARENA_HEIGHT_MM;
-    if (axis[i] && (wall[i]<0 || wall[i]>limit)) return reject("Wall coordinate outside arena");
-    initialPending_[i]=initialRequested_[i]=axis[i]; initialWall_[i]=wall[i];
+    if (!std::isfinite(wall[i]) || (wall[i]<0 && wall[i]!=-1) || wall[i]>limit)
+      return reject("Wall coordinate must be -1 (keep) or inside arena");
+    initialRequested_[i]=wall[i]>=0; initialWall_[i]=wall[i];
   }
-  initialHeadingPending_=heading; initialHeading_=robot_geometry::Wrap(robot_geometry::Radians(degrees));
+  if (settings.setHeading && (!std::isfinite(settings.headingDeg) || settings.headingDeg<-180 || settings.headingDeg>180))
+    return reject("Initial heading must be finite and between -180 and 180 degrees");
+  initialHeadingPending_=settings.setHeading;
+  initialHeading_=robot_geometry::Wrap(robot_geometry::Radians(settings.headingDeg));
   initialUseArea_=settings.useArea; initialArea_=settings.areaPose;
   if (initialUseArea_ && !robot_geometry::Finite(initialArea_)) return reject("Starting area is not finite");
   for (auto& wallReference:walls_) wallReference=WallReference{};
@@ -126,9 +67,9 @@ void GoalNavigationRoutine::ConfirmReference() {
   if (!NeedsPoseReset()) return;
   controlPose_=requestedPose_; poseResetPending_=false; initialHeadingPending_=false;
   if (state_!=State::ReferenceReady) return;
-  referenced_=true; state_=State::Ready; status_="Referenced; Run the route configured in RobotConfig.h";
+  referenced_=true; state_=State::Ready; status_="Ready: "+initializationStatus_;
 }
-bool GoalNavigationRoutine::StartGoal(RobotPose goal,const NavigationInput& in,const std::string& intermediatePoses) {
+bool GoalNavigationRoutine::StartGoal(RobotPose goal,const NavigationInput& in,const std::vector<RobotPose>& intermediates) {
   if (IsRunning()) return false;
   if (!referenced_) { status_="Initialize pose first"; return false; }
   if (!HealthyMotion(in)) { status_="Cannot start: "+MotionIssue(in); return false; }
@@ -136,11 +77,16 @@ bool GoalNavigationRoutine::StartGoal(RobotPose goal,const NavigationInput& in,c
       goal.x_MM>localization_config::ARENA_WIDTH_MM || goal.y_MM>localization_config::ARENA_HEIGHT_MM) {
     status_="Goal must be inside the arena with finite coordinates"; return false;
   }
-  std::vector<RobotPose> route;
-  if (!ReadIntermediatePoses(intermediatePoses,in.motion.pose.headingRad,route)) {
-    status_="Intermediates: x,y,headingDeg; ... in arena mm (up to "+
-        std::to_string(navigation_config::MAX_INTERMEDIATE_POINTS)+" points)"; return false;
+  if (intermediates.size()>navigation_config::MAX_INTERMEDIATE_POINTS) {
+    status_="Too many route guides"; return false;
   }
+  for (const auto& point:intermediates) {
+    if (!robot_geometry::Finite(point) || point.x_MM<0 || point.y_MM<0 ||
+        point.x_MM>localization_config::ARENA_WIDTH_MM || point.y_MM>localization_config::ARENA_HEIGHT_MM) {
+      status_="Route guides must be finite and inside the arena"; return false;
+    }
+  }
+  std::vector<RobotPose> route=intermediates;
   goal.headingRad=robot_geometry::Wrap(goal.headingRad);
   // Consecutive goals retain a valid driving offset if that axis could not
   // receive a stationary global update at the preceding goal.
@@ -349,37 +295,34 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
     const RobotPose seed=initialUseArea_?initialArea_:m.pose;
     const double seedCoordinate[2]={seed.x_MM,seed.y_MM};
     unsigned used=0;
-    for (int sensor=0;sensor<4;++sensor) if (walls_[sensor].axis>=0) used|=1u<<sensor;
-    for (int axis=0;axis<2;++axis) if (initialPending_[axis]) {
-      // Wall coordinate + approximate area identify its side. Actual heading
-      // rotates the mount and beam; the area's preset heading is never used.
+    initializationStatus_.clear();
+    static const char* names[4]={"left IR","rear sonar","right IR","front sonar"};
+    for (int axis=0;axis<2;++axis) {
+      int chosen=-1,facing=-1; double strongest=0,bestDirection=0,estimate=0;
       const double side=initialWall_[axis]>=seedCoordinate[axis]?1:-1;
-      int chosen=-1; double strongest=0,estimate=0;
-      for (int sensor=0;sensor<4;++sensor) {
-        if ((used&(1u<<sensor)) || !UsableRange(in,sensor) ||
-            (in.stoppedSince>=0 && in.stamp[sensor]<in.stoppedSince)) continue;
+      if (initialRequested_[axis]) for (int sensor=0;sensor<4;++sensor) {
         const auto ray=SensorRay({0,0,h},sensor);
         const double component=side*ray.direction[axis];
-        if (component<navigation_config::REFERENCE_MIN_COMPONENT || component<=strongest) continue;
+        if (component<navigation_config::REFERENCE_MIN_COMPONENT) continue;
+        if (component>bestDirection) { facing=sensor; bestDirection=component; }
+        if ((used&(1u<<sensor)) || !UsableRange(in,sensor) || in.stamp[sensor]<in.stoppedSince || component<=strongest) continue;
         const double value=initialWall_[axis]-ray.origin[axis]-in.rangeMM[sensor]*ray.direction[axis];
         const double limit=axis==0?localization_config::ARENA_WIDTH_MM:localization_config::ARENA_HEIGHT_MM;
         if (!std::isfinite(value) || value<0 || value>limit) continue;
         strongest=component; chosen=sensor; estimate=value;
       }
-      if (chosen<0) continue;
-      used|=1u<<chosen; walls_[chosen]={axis,initialWall_[axis]};
-      if (axis==0) requestedPose_.x_MM=estimate; else requestedPose_.y_MM=estimate;
-      initialPending_[axis]=false; poseResetPending_=true;
+      if (chosen>=0) {
+        used|=1u<<chosen; walls_[chosen]={axis,initialWall_[axis]};
+        if (axis==0) requestedPose_.x_MM=estimate; else requestedPose_.y_MM=estimate;
+      }
+      if (axis) initializationStatus_+="; ";
+      initializationStatus_+=std::string(axis==0?"X ":"Y ")+(chosen>=0?"sensed (":"kept (");
+      initializationStatus_+=chosen>=0?names[chosen]:
+          (!initialRequested_[axis]?"not requested":(facing>=0?std::string(names[facing])+" unavailable":"no beam faces wall"));
+      initializationStatus_+=")";
+
     }
-    if (initialPending_[0] || initialPending_[1]) {
-      status_=initializationStatus_=std::string("Waiting for valid ")+(initialPending_[0]?"X":"")+
-          (initialPending_[0] && initialPending_[1]?"/":"")+(initialPending_[1]?"Y":"")+
-          " wall reading; heading/available axes applied";
-      return;
-    }
-    initializationStatus_="X="+std::to_string(static_cast<int>(std::round(requestedPose_.x_MM)))+
-        (initialRequested_[0]?" sensed":" kept")+", Y="+std::to_string(static_cast<int>(std::round(requestedPose_.y_MM)))+
-        (initialRequested_[1]?" sensed":" kept");
+    // Missing/stale/blocked ranges never prevent travel and never reset an axis.
     poseResetPending_=true; state_=State::ReferenceReady; status_="Pose reference ready"; return;
   }
   if (state_==State::ReferenceReady) return;

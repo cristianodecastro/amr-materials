@@ -1,18 +1,44 @@
 #pragma once
-#include <cmath>
 #include "RobotTypes.h"
 
-// MOTION TUNING INDEX (all control values live in this header):
-// localization_config: geometry, Teleop limits, feedback timing, sensor mounts.
-// wheel_drive_config: PWM floor, output scaling and encoder fault thresholds.
-// heading_control_config: shared gyro controller and final heading tolerance.
-// navigation_config: transit/approach behavior, route smoothing and sensor blend.
-// position_driver_config: compiled route, initialization walls/heading, tape search.
-// yaw_stability_config: autonomous zero-motion heading stabilization.
-// position_control_config: shared final XY braking/settling/correction behavior.
-// tape_test_config: tape approach and scan settings.
-// lift_config: shared M3 lift powers, limits and unknown Z conversion.
-// servo_config: physical/PWM addressing, button mapping and angle limits.
+// Configuration only. Route and initialization first; hardware and tuning below.
+
+// EDIT HERE FIRST. Units: mm and degrees. Heading 0=north, -90=east, +90=west.
+// For each waypoint: name, X, Y, heading, stop, X-wall, Y-wall.
+// Wall -1 keeps that odometry axis. stop=false is a continuous transit guide.
+namespace position_driver_config {
+static constexpr Waypoint START          ={"Start",             1000, 900,-90,true,    0,1200};
+static constexpr Waypoint STORAGE_LEFT   ={"Storage left",       300,1700,-90,true,    0,2000};
+static constexpr Waypoint STORAGE_RIGHT  ={"Storage right",     1700,1700, 90,true, 2000,2000};
+static constexpr Waypoint DELIVERY_LEFT  ={"Delivery left",      300, 400,  0,true,    0,   0};
+static constexpr Waypoint DELIVERY_RIGHT ={"Delivery right",    1700, 400, 90,true, 2000,   0};
+static constexpr Waypoint ST1            ={"ST1",                500,1760,-90,true,    0,2000};
+static constexpr Waypoint INTERMEDIATE_LEFT ={"Intermediate left", 500,900,-90,false};
+static constexpr Waypoint INTERMEDIATE_RIGHT={"Intermediate right",1500,900,-90,false};
+static constexpr Waypoint WEST_CLEARANCE ={"West clearance",     300, 900,-90,false,   0,  -1};
+
+// Choose initial placement and the exact route. No hidden route generation.
+static constexpr Waypoint INITIAL_POSITION=START;
+static constexpr bool SET_INITIAL_HEADING=true; // false keeps the current gyro frame
+static constexpr Waypoint ROUTE[]={WEST_CLEARANCE,STORAGE_LEFT,ST1};
+static constexpr unsigned ROUTE_COUNT=sizeof(ROUTE)/sizeof(ROUTE[0]);
+static constexpr bool TAPE_AFTER_ROUTE=false;
+
+// Stationary reference / optional robot-right tape scan.
+static constexpr double REFERENCE_SETTLE_S=0.25;
+static constexpr double SCAN_SPEED_MMPS=60,SCAN_ACCEL_MMPS2=80;
+static constexpr double SCAN_CROSS_KP=1,SCAN_CROSS_MAX_MMPS=30,SCAN_CROSS_DEADBAND_MM=10;
+static constexpr double SCAN_MAX_TRAVEL_MM=300,SCAN_TIMEOUT_S=20;
+static constexpr double TAPE_BLACK_LEVEL=0.55;
+static constexpr unsigned TAPE_CHANNEL_MASK=0xF;
+}
+
+// Known wall used by range assistance; the centre square is only floor tape.
+namespace arena_config {
+static constexpr bool HORIZONTAL_WALL_REFERENCE_ENABLED=true;
+static constexpr double HORIZONTAL_WALL_MIN_X_MM=700,HORIZONTAL_WALL_MAX_X_MM=1300;
+static constexpr double HORIZONTAL_WALL_SOUTH_Y_MM=1200,HORIZONTAL_WALL_NORTH_Y_MM=1220;
+}
 
 // On-demand USB still photos; no colour-processing or continuous capture.
 namespace camera_config {
@@ -65,15 +91,13 @@ static constexpr double IMU_INITIAL_YAW_SETTLE_S=2.1,IMU_SAMPLE_STALE_S=0.20;
 // Controller ramps use a capped step; Teleop keeps its original timing limits.
 static constexpr double AUTO_MAX_SAMPLE_GAP_S=0.50,AUTO_MAX_CONTROL_STEP_S=0.04;
 static constexpr double ARENA_WIDTH_MM=2000,ARENA_HEIGHT_MM=2000;
-static constexpr double START_X_MM=1000,START_Y_MM=900,START_HEADING_DEG=-90;
+
 
 static constexpr double FRONT_SENSOR_OFFSET_MM=171.6,REAR_SENSOR_OFFSET_MM=173;
 static constexpr double LEFT_SENSOR_OFFSET_MM=60,RIGHT_SENSOR_OFFSET_MM=60;
-struct RangeSensorMount { double mountX_MM,mountY_MM,beamAngleDeg; };
 static constexpr RangeSensorMount RANGE_SENSOR_MOUNTS[4]={
   {0,LEFT_SENSOR_OFFSET_MM,90},{-REAR_SENSOR_OFFSET_MM,0,180},
   {0,-RIGHT_SENSOR_OFFSET_MM,-90},{FRONT_SENSOR_OFFSET_MM,0,0}};
-struct SonarConfig { int triggerDio,echoDio; const char* name; };
 static constexpr int SONAR_COUNT=2;
 // FlexDIO: even channel = trigger (A), odd channel = echo (B).
 // Keep logical order front/rear for the dashboard and wall references.
@@ -116,12 +140,7 @@ static_assert(FULL_STROKE_COUNTS>0 && TRAVEL_MM>0 && MIN_RUNNING_OUTPUT>0 &&
               DEFAULT_HEIGHT_MM>=0 && DEFAULT_HEIGHT_MM<=TRAVEL_MM &&
               MIN_RUNNING_OUTPUT<=UP_OUTPUT && MIN_RUNNING_OUTPUT<=DOWN_OUTPUT,
               "Lift scale must be positive and running floor must fit both duty caps");
-// Confirmed on robot: positive M3 output raises; raw encoder counts increase.
-inline constexpr bool FrontSonarClear(bool known,double heightMM,bool upper,bool lower) {
-  if (lower) return false; // includes conflicting end switches
-  return upper || (known && std::isfinite(heightMM) &&
-      heightMM>=FRONT_SONAR_CLEAR_HEIGHT_MM-POSITION_TOLERANCE_MM);
-}
+
 }
 
 namespace servo_config {
@@ -193,27 +212,7 @@ static constexpr double YAW_DIRECTION_CHECK_MIN_RADPS=YAW_DIRECTION_CHECK_MIN_DP
 static constexpr double YAW_RESPONSE_SETTLE_S=0.30;
 }
 
-// Layout from docs/court_barriers.png. Written dimensions take precedence over
-// the drawing's scale. Divider centreline is X=1000, independently of Start X.
-// These describe the scene, not a route-blocking/footprint feasibility layer.
-namespace arena_config {
-static constexpr double DIVIDER_X_MM=1000;
-struct RestrictedRegion { double minX,minY,maxX,maxY; };
-static constexpr RestrictedRegion RESTRICTED_REGIONS[]={
-    {DIVIDER_X_MM-115,1220,DIVIDER_X_MM+115,2000}, // upper: 230 x 780
-    {0,0,2000,230},                            // bottom: 2000 x 230
-    {DIVIDER_X_MM-15,230,DIVIDER_X_MM+15,600}}; // lower strip: 30 x 370
-// The horizontal wooden wall is separate from the upper restricted rectangle;
-// the centre square itself is floor tape. Wall faces are inferred from the
-// 600 mm span and 780 mm north-wall offset, approximately confirmed by the user.
-// Keep the faces editable for refinement of the physical measurements.
-static constexpr bool HORIZONTAL_WALL_REFERENCE_ENABLED=true;
-static constexpr double HORIZONTAL_WALL_MIN_X_MM=DIVIDER_X_MM-300;
-static constexpr double HORIZONTAL_WALL_MAX_X_MM=DIVIDER_X_MM+300;
-static constexpr double HORIZONTAL_WALL_SOUTH_Y_MM=1200,HORIZONTAL_WALL_NORTH_Y_MM=1220;
-}
-
-// Minimum version: manually supplied intermediate poses and one final pose.
+// Navigation control: all currently used limits and gains stay together.
 namespace navigation_config {
 // FINAL POSE
 static constexpr double POSITION_TOLERANCE_MM=10;
@@ -244,109 +243,7 @@ static constexpr double MIN_SEGMENT_MM=1;
 static constexpr unsigned MAX_INTERMEDIATE_POINTS=32;
 // Conservative wall association and complementary XY correction, Auto only.
 static constexpr double WALL_MAX_INNOVATION_MM=100,WALL_BLEND=0.25,WALL_MAX_STEP_MM=5;
-static constexpr double WALL_HISTORY_S=0.5;
-// Named poses and shared pass-through guides.
-enum GoalId { STORAGE_RIGHT,STORAGE_LEFT,DELIVERY_RIGHT,DELIVERY_LEFT,START,STORAGE_TAPE_1,GOAL_COUNT };
-static constexpr double SOURCE_MATCH_RADIUS_MM=75;
-static constexpr double REFERENCE_MIN_COMPONENT=0.70;
-struct GoalPreset { const char* name; double xMM,yMM,headingDeg; };
-static constexpr GoalPreset GOALS[GOAL_COUNT]={
-    {"Storage right",1700,1700,90}, {"Storage left",300,1700,-90},
-    {"Delivery right",1700,400,90}, {"Delivery left",300,400,-0},
-    {"Start",localization_config::START_X_MM,localization_config::START_Y_MM,localization_config::START_HEADING_DEG},
-    {"ST1",500,1760,-90}};
-// Default WALL coordinates [X,Y], editable here only. Sensor identity is
-// calculated from the current/requested heading, not a fixed area profile.
-static constexpr double STARTING_WALLS[GOAL_COUNT][2]={
-    {2000,2000},{0,2000},{2000,0},{0,0},{0,arena_config::HORIZONTAL_WALL_SOUTH_Y_MM},{0,2000}};
-enum GuideId { NO_GUIDE=-1,LEFT_GUIDE,RIGHT_GUIDE };
-static constexpr GoalPreset INTERMEDIATES[2]={
-    {"Intermediate left",500,900,-90}, {"Intermediate right",1500,900,-90}};
-// Row = source, column = destination, in GOALS order above. NO_GUIDE means
-// direct. Same-side storage/delivery transfers are direct; crossing sides uses
-// source-side then destination-side guides; Start uses the other pose's side.
-// Translation and rotation overlap; guides do not introduce mandatory stops.
-struct RoutePreset { int guide[2]; };
-static constexpr RoutePreset ROUTES[GOAL_COUNT][GOAL_COUNT]={
-  { // columns: Storage right, Storage left, Delivery right, Delivery left, Start, ST1
-    {{NO_GUIDE,NO_GUIDE}}, {{RIGHT_GUIDE,LEFT_GUIDE}}, {{NO_GUIDE,NO_GUIDE}},
-    {{RIGHT_GUIDE,LEFT_GUIDE}}, {{RIGHT_GUIDE,NO_GUIDE}}, {{RIGHT_GUIDE,LEFT_GUIDE}}},
-  { // from Storage left
-    {{LEFT_GUIDE,RIGHT_GUIDE}}, {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,RIGHT_GUIDE}},
-    {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,NO_GUIDE}}, {{NO_GUIDE,NO_GUIDE}}},
-  { // from Delivery right
-    {{NO_GUIDE,NO_GUIDE}}, {{RIGHT_GUIDE,LEFT_GUIDE}}, {{NO_GUIDE,NO_GUIDE}},
-    {{RIGHT_GUIDE,LEFT_GUIDE}}, {{RIGHT_GUIDE,NO_GUIDE}}, {{RIGHT_GUIDE,LEFT_GUIDE}}},
-  { // from Delivery left
-    {{LEFT_GUIDE,RIGHT_GUIDE}}, {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,RIGHT_GUIDE}},
-    {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,NO_GUIDE}}, {{NO_GUIDE,NO_GUIDE}}},
-  { // from Start
-    {{RIGHT_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,NO_GUIDE}}, {{RIGHT_GUIDE,NO_GUIDE}},
-    {{LEFT_GUIDE,NO_GUIDE}}, {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,NO_GUIDE}}},
-  { // from ST1: same left-side corridor as Storage left
-    {{LEFT_GUIDE,RIGHT_GUIDE}}, {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,RIGHT_GUIDE}},
-    {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,NO_GUIDE}}, {{NO_GUIDE,NO_GUIDE}}}};
-}
-// Generic named-position driver and optional end-of-route tape search.
-namespace position_driver_config {
-// Clear the west end of the Y=1200 wall before going north with the front
-// manipulator pointing east. Select this instead of the redundant left guide.
-static constexpr navigation_config::GoalPreset WEST_CLEARANCE={"West clearance",300,900,-90};
-// Code-only position catalogue. Shuffleboard displays it, never configures it.
-// Position IDs 0..GOAL_COUNT-1 are named stops; the last three are pass-through guides.
-static constexpr int LEFT_POSITION=navigation_config::GOAL_COUNT;
-static constexpr int RIGHT_POSITION=LEFT_POSITION+1,CLEARANCE_POSITION=LEFT_POSITION+2;
-static constexpr int POSITION_COUNT=navigation_config::GOAL_COUNT+3;
-static constexpr unsigned MAX_ROUTE_POINTS=32;
-// EDIT THE PATH HERE: use one or more IDs in travel order. Guide IDs pass
-// through continuously; named goals stop/reference. The final entry is a stop.
-static constexpr int ROUTE[]={CLEARANCE_POSITION,navigation_config::STORAGE_LEFT,navigation_config::STORAGE_TAPE_1};
-static constexpr unsigned ROUTE_COUNT=sizeof(ROUTE)/sizeof(ROUTE[0]);
-static constexpr bool TAPE_AFTER_ROUTE=false;
-inline constexpr bool ValidPosition(int id) { return id>=0 && id<POSITION_COUNT; }
-inline constexpr bool PassThrough(int id) { return id>=navigation_config::GOAL_COUNT && ValidPosition(id); }
-inline constexpr navigation_config::GoalPreset Position(int id) {
-  return id<navigation_config::GOAL_COUNT?navigation_config::GOALS[id]:
-      (id==LEFT_POSITION?navigation_config::INTERMEDIATES[0]:
-       (id==RIGHT_POSITION?navigation_config::INTERMEDIATES[1]:WEST_CLEARANCE));
-}
-inline constexpr double WallX(int id) {
-  return id<navigation_config::GOAL_COUNT?navigation_config::STARTING_WALLS[id][0]:
-      (id==RIGHT_POSITION?localization_config::ARENA_WIDTH_MM:0);
-}
-inline constexpr bool HasWallY(int id) { return id>=0 && id<navigation_config::GOAL_COUNT; }
-inline constexpr double WallY(int id) { return HasWallY(id)?navigation_config::STARTING_WALLS[id][1]:0; }
-// INITIALIZATION: select the approximate area (-1 = current/unnamed pose).
-// Wall values are obstacle coordinates, not robot-center coordinates. Disable
-// an axis flag to preserve that odometry axis (the former dashboard dash).
-static constexpr int INITIAL_POSITION=navigation_config::START;
-static constexpr bool REFERENCE_X=true,REFERENCE_Y=true,REFERENCE_HEADING=false;
-static constexpr double INITIAL_WALL_X_MM=ValidPosition(INITIAL_POSITION)?WallX(INITIAL_POSITION):0;
-static constexpr double INITIAL_WALL_Y_MM=ValidPosition(INITIAL_POSITION)?WallY(INITIAL_POSITION):0;
-// Enable REFERENCE_HEADING to assign this angle; false preserves gyro heading.
-static constexpr double INITIAL_HEADING_DEG=ValidPosition(INITIAL_POSITION)?Position(INITIAL_POSITION).headingDeg:0;
-inline constexpr bool ValidRoute() {
-  if (ROUTE_COUNT==0 || ROUTE_COUNT>MAX_ROUTE_POINTS) return false;
-  for (int id:ROUTE) if (!ValidPosition(id)) return false;
-  return true;
-}
-static_assert(ValidRoute(),"ROUTE must contain 1..MAX_ROUTE_POINTS valid code-defined position IDs");
-static_assert(INITIAL_POSITION==-1 || ValidPosition(INITIAL_POSITION),"INITIAL_POSITION must be a position ID or -1");
-static_assert(!REFERENCE_X || (INITIAL_WALL_X_MM>=0 && INITIAL_WALL_X_MM<=localization_config::ARENA_WIDTH_MM),
-              "Initial X wall must be inside the arena");
-static_assert(!REFERENCE_Y || (INITIAL_WALL_Y_MM>=0 && INITIAL_WALL_Y_MM<=localization_config::ARENA_HEIGHT_MM),
-              "Initial Y wall must be inside the arena");
-static_assert(!REFERENCE_HEADING || (INITIAL_HEADING_DEG>=-180 && INITIAL_HEADING_DEG<=180),
-              "Initial heading must be between -180 and 180 degrees");
-static constexpr double REFERENCE_SETTLE_S=0.25;
-static constexpr double SCAN_SPEED_MMPS=60,SCAN_ACCEL_MMPS2=80;
-static constexpr double SCAN_CROSS_KP=1.0,SCAN_CROSS_MAX_MMPS=30,SCAN_CROSS_DEADBAND_MM=10;
-static constexpr double SCAN_MAX_TRAVEL_MM=300,SCAN_TIMEOUT_S=20;
-static constexpr double TAPE_BLACK_LEVEL=0.55;
-static constexpr unsigned TAPE_CHANNEL_MASK=0xF; // stop on first valid black detection on any CH0..CH3
-static_assert(SCAN_SPEED_MMPS>0 && SCAN_ACCEL_MMPS2>0 && SCAN_MAX_TRAVEL_MM>0 && SCAN_TIMEOUT_S>0 &&
-              TAPE_BLACK_LEVEL>0 && TAPE_BLACK_LEVEL<=1 && (TAPE_CHANNEL_MASK&0xF)!=0,
-              "Tape search needs positive limits and a valid normalized black threshold/channel mask");
+static constexpr double WALL_HISTORY_S=0.5,REFERENCE_MIN_COMPONENT=0.70;
 }
 // Stop/settle XY controller retained for the tape approach. Navigation's
 // continuous final-leg tuning lives in navigation_config above.

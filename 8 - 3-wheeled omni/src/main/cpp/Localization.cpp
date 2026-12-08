@@ -1,7 +1,8 @@
 #include "RobotControl.h"
 
 Localization::Localization(Hardware* hardware):hardware_(hardware) {
-  Reset(localization_config::START_X_MM,localization_config::START_Y_MM,localization_config::START_HEADING_DEG);
+  const auto& start=position_driver_config::INITIAL_POSITION;
+  Reset(start.xMM,start.yMM,start.headingDeg);
 }
 void Localization::Reset(double x_MM,double y_MM,double headingDeg) {
   double counts[3];

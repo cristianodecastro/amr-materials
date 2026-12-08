@@ -5,6 +5,17 @@
 // Shared units, geometry and sensor readings.
 struct RobotPose { double x_MM; double y_MM; double headingRad; };
 struct ArenaPoint { double x; double y; };
+// Code-defined route point. -1 means no reference for that wall axis.
+struct Waypoint {
+  const char* name;
+  double xMM,yMM,headingDeg;
+  bool stop;
+  double wallXMM,wallYMM;
+  constexpr Waypoint(const char* label,double x,double y,double heading,bool isStop=true,double wallX=-1,double wallY=-1)
+      :name(label),xMM(x),yMM(y),headingDeg(heading),stop(isStop),wallXMM(wallX),wallYMM(wallY) {}
+};
+struct RangeSensorMount { double mountX_MM,mountY_MM,beamAngleDeg; };
+struct SonarConfig { int triggerDio,echoDio; const char* name; };
 
 namespace robot_geometry {
 static constexpr double PI = 3.14159265358979323846;

@@ -201,7 +201,7 @@ class RobotSubsystem : public frc2::SubsystemBase {
   std::string positionStatus_="Route is configured in RobotConfig.h; enable Autonomous, then Run";
   bool navigationSelected_=false;
   nt::NetworkTableEntry initializePose_,goToGoal_,stopNavigation_;
-  int initializedSource_=-1,activeGoal_=-1;
+
   nt::NetworkTableEntry startTapeLeft_,startTapeRight_,stopTape_;
   bool autonomousSession_=false;
   std::string routineNotice_;

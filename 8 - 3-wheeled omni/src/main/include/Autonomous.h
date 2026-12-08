@@ -6,6 +6,24 @@
 
 #include "RobotConfig.h"
 
+namespace navigation_detail {
+constexpr bool ValidWaypoint(const Waypoint& point) {
+  return point.name && std::isfinite(point.xMM) && std::isfinite(point.yMM) && std::isfinite(point.headingDeg) &&
+      point.xMM>=0 && point.xMM<=localization_config::ARENA_WIDTH_MM &&
+      point.yMM>=0 && point.yMM<=localization_config::ARENA_HEIGHT_MM &&
+      point.headingDeg>=-180 && point.headingDeg<=180 &&
+      (point.wallXMM==-1 || (point.wallXMM>=0 && point.wallXMM<=localization_config::ARENA_WIDTH_MM)) &&
+      (point.wallYMM==-1 || (point.wallYMM>=0 && point.wallYMM<=localization_config::ARENA_HEIGHT_MM));
+}
+constexpr bool ValidMission() {
+  if (!ValidWaypoint(position_driver_config::INITIAL_POSITION) || position_driver_config::ROUTE_COUNT==0 ||
+      position_driver_config::ROUTE_COUNT>navigation_config::MAX_INTERMEDIATE_POINTS) return false;
+  for (const auto& point:position_driver_config::ROUTE) if (!ValidWaypoint(point)) return false;
+  return true;
+}
+}
+static_assert(navigation_detail::ValidMission(),"Initial waypoint and route must have finite in-arena poses and walls (-1 means keep)");
+
 struct MotionInput {
   RobotPose pose;
   double now, dt;
@@ -62,9 +80,9 @@ struct NavigationInput {
   std::string healthIssue;
 };
 struct PoseInitialization {
-  // Numeric X/Y are WALL coordinates; '-' preserves that pose coordinate.
-  std::string xMM="-",yMM="-";
-  std::string headingDeg="-";
+  // Numeric X/Y are WALL coordinates; -1 preserves that pose coordinate.
+  double xMM=-1,yMM=-1,headingDeg=0;
+  bool setHeading=false;
   bool useArea=false;
   RobotPose areaPose={0,0,0}; // approximate region, for choosing wall-facing rays only
 };
@@ -75,8 +93,7 @@ class GoalNavigationRoutine {
     Complete, Aborted, Fault };
   void Enter();
   bool InitializePose(const PoseInitialization& settings);
-  bool StartGoal(RobotPose goal,const NavigationInput& in,const std::string& intermediatePoses="");
-  static std::string DefaultIntermediates(int source,int destination);
+  bool StartGoal(RobotPose goal,const NavigationInput& in,const std::vector<RobotPose>& intermediates={});
   void Update(const NavigationInput& in);
   RobotPose ObserveDrivingPose(const NavigationInput& in); // range support only; never commits odometry
   static bool StationaryForReference(const NavigationInput& in);
@@ -134,13 +151,13 @@ class GoalNavigationRoutine {
   double rangeOffset_[2]={0,0},rangeTarget_[2]={0,0},rangeStamp_[2]={-1,-1};
   unsigned rangeSources_[2]={0,0};
   ArenaPoint positionCorrection_={0,0};
-  bool initialPending_[2]={false,false},initialRequested_[2]={false,false};
+  bool initialRequested_[2]={false,false};
   double initialWall_[2]={0,0},initialHeading_=0;
   bool initialHeadingPending_=false,poseResetPending_=false,initialUseArea_=false;
   RobotPose initialArea_={0,0,0};
   HeadingMotionControl heading_;
   std::string status_="Set initialization, then Initialize pose";
-  std::string initializationStatus_="Set wall X/Y or '-' and heading or '-', then Initialize pose";
+  std::string initializationStatus_="Configure the initial waypoint in RobotConfig.h, then Initialize";
   std::string wallStatus_="Encoders + gyro; ranges support XY when usable";
 };
 enum class TapeApproach { FromLeft, FromRight };

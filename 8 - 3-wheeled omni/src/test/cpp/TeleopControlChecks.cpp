@@ -294,31 +294,21 @@ static_assert(ServoIndependentPressesAndModeGates(),"Triangle toggles; L1/R1 are
 
 // Pose coordinates and chosen path are calibration/configuration, not fixed
 // test expectations: changing RobotConfig.h must not require editing checks.
-constexpr bool PositionCatalogueAndDetectionContract() {
-  if (position_driver_config::POSITION_COUNT!=navigation_config::GOAL_COUNT+3 ||
-      !position_driver_config::ValidRoute()) return false;
-  for (int id=0;id<position_driver_config::POSITION_COUNT;++id) {
-    const auto pose=position_driver_config::Position(id);
-    if (!pose.name || pose.xMM<0 || pose.xMM>localization_config::ARENA_WIDTH_MM ||
-        pose.yMM<0 || pose.yMM>localization_config::ARENA_HEIGHT_MM || pose.headingDeg<-180 || pose.headingDeg>180) return false;
-  }
-  for (int source=0;source<navigation_config::GOAL_COUNT;++source)
-    for (int target=0;target<navigation_config::GOAL_COUNT;++target)
-      for (int guide:navigation_config::ROUTES[source][target].guide)
-        if (guide<navigation_config::NO_GUIDE || guide>navigation_config::RIGHT_GUIDE) return false;
+constexpr bool ConfiguredRouteAndDetectionContract() {
+  if (!navigation_detail::ValidMission()) return false;
   const double white[4]={0,0,0,0},tape[4]={0,0,0,1},invalid[4]={0,0,-1,1};
   return TapeSearchController::DetectedChannel(white,true)==-1 && TapeSearchController::DetectedChannel(tape,false)==-1 &&
       TapeSearchController::DetectedChannel(invalid,true)==-1 && TapeSearchController::DetectedChannel(tape,true)==3;
 }
-static_assert(PositionCatalogueAndDetectionContract(),"Code positions/default queue are valid, and only valid normalized black samples detect tape");
+static_assert(ConfiguredRouteAndDetectionContract(),"Code-defined waypoints/route are valid, and only valid normalized black samples detect tape");
 
-static_assert(!lift_config::FrontSonarClear(false,150,false,false) &&
-              !lift_config::FrontSonarClear(true,118.9,false,false) &&
-              lift_config::FrontSonarClear(true,119,false,false) &&
-              lift_config::FrontSonarClear(true,120,false,false) &&
-              lift_config::FrontSonarClear(false,-1,true,false) &&
-              !lift_config::FrontSonarClear(true,200,true,true) &&
-              !lift_config::FrontSonarClear(true,std::numeric_limits<double>::quiet_NaN(),false,false),
+static_assert(!LiftController::FrontSonarClear(false,150,false,false) &&
+              !LiftController::FrontSonarClear(true,118.9,false,false) &&
+              LiftController::FrontSonarClear(true,119,false,false) &&
+              LiftController::FrontSonarClear(true,120,false,false) &&
+              LiftController::FrontSonarClear(false,-1,true,false) &&
+              !LiftController::FrontSonarClear(true,200,true,true) &&
+              !LiftController::FrontSonarClear(true,std::numeric_limits<double>::quiet_NaN(),false,false),
               "Front sonar needs known Z >=120 minus the 1mm tolerance or the real upper switch; bottom/conflicting switches override");
 
 static_assert(GoalNavigationRoutine::StationaryForReference(true,0,0,0) &&

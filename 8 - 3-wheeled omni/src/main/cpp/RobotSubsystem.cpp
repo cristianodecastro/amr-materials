@@ -283,27 +283,19 @@ void RobotSubsystem::UpdateNavigation(double now,double dt,bool reference) {
       routineNotice_="Stop before reinitializing";
     else {
       PoseInitialization settings;
-      // Configuration is compiled from RobotConfig.h; dashboard entries are
-      // display-only apart from Initialize/Run/Stop action requests.
-      settings.xMM=position_driver_config::REFERENCE_X?DisplayWallInput(position_driver_config::INITIAL_WALL_X_MM):"-";
-      settings.yMM=position_driver_config::REFERENCE_Y?DisplayWallInput(position_driver_config::INITIAL_WALL_Y_MM):"-";
-      settings.headingDeg=position_driver_config::REFERENCE_HEADING?DisplayWallInput(position_driver_config::INITIAL_HEADING_DEG):"-";
-      settings.useArea=position_driver_config::ValidPosition(position_driver_config::INITIAL_POSITION);
-      if (settings.useArea) {
-        const auto seed=position_driver_config::Position(position_driver_config::INITIAL_POSITION);
-        settings.areaPose={seed.xMM,seed.yMM,robot_geometry::Radians(seed.headingDeg)};
-      }
-      if (navigation_.InitializePose(settings))
-        initializedSource_=position_driver_config::INITIAL_POSITION>=0 &&
-            position_driver_config::INITIAL_POSITION<navigation_config::GOAL_COUNT?position_driver_config::INITIAL_POSITION:-1;
+      const auto& start=position_driver_config::INITIAL_POSITION;
+      settings.xMM=start.wallXMM; settings.yMM=start.wallYMM;
+      settings.setHeading=position_driver_config::SET_INITIAL_HEADING;
+      settings.headingDeg=start.headingDeg;
+      settings.useArea=true;
+      settings.areaPose={start.xMM,start.yMM,robot_geometry::Radians(start.headingDeg)};
+      navigation_.InitializePose(settings);
     }
   }
   if (hardware_.HasDriveFault() && navigation_.GetState()==GoalNavigationRoutine::State::Driving)
     navigation_.Fail(hardware_.GetDriveStatus());
-  const bool wasComplete=navigation_.GetState()==GoalNavigationRoutine::State::Complete;
+
   navigation_.Update(in);
-  if (!wasComplete && navigation_.GetState()==GoalNavigationRoutine::State::Complete)
-    initializedSource_=activeGoal_>=0 && activeGoal_<navigation_config::GOAL_COUNT?activeGoal_:-1;
   localization_.CorrectAutonomousPosition(navigation_.PositionCorrection());
   if (navigation_.NeedsPoseReset()) {
     localization_.ApplyReference(navigation_.RequestedPose(),navigation_.NeedsHeadingReset());
@@ -415,7 +407,7 @@ void RobotSubsystem::UpdateSonarPoll(double now) {
   }
 }
 bool RobotSubsystem::FrontSonarClearNow() {
-  return lift_config::FrontSonarClear(lift_.HasLowerReference(),lift_.HeightMM(hardware_.GetLiftEncoderRaw()),
+  return LiftController::FrontSonarClear(lift_.HasLowerReference(),lift_.HeightMM(hardware_.GetLiftEncoderRaw()),
       hardware_.LiftUpperPressed(),hardware_.LiftLowerPressed());
 }
 void RobotSubsystem::BeginLiftCalibration(double now,bool automatic) {
@@ -541,8 +533,7 @@ void RobotSubsystem::InitializeNavigationDashboard() {
   tab.AddBoolean("Tape at end",[] { return position_driver_config::TAPE_AFTER_ROUTE; }).WithPosition(7,1).WithSize(1,1);
   tab.AddString("Code route - name (X,Y,deg)",[] {
     std::string route;
-    for (int id:position_driver_config::ROUTE) {
-      const auto pose=position_driver_config::Position(id);
+    for (const auto& pose:position_driver_config::ROUTE) {
       if (!route.empty()) route+=" > ";
       route+=std::string(pose.name)+" ("+DisplayWallInput(pose.xMM)+","+
           DisplayWallInput(pose.yMM)+","+DisplayWallInput(pose.headingDeg)+")";
@@ -550,13 +541,12 @@ void RobotSubsystem::InitializeNavigationDashboard() {
     return route;
   }).WithPosition(0,2).WithSize(5,1);
   tab.AddString("Code initialization - walls,heading",[] {
-    const int id=position_driver_config::INITIAL_POSITION;
-    const std::string name=position_driver_config::ValidPosition(id)?position_driver_config::Position(id).name:"Current pose";
-    return name+" | X="+(position_driver_config::REFERENCE_X?DisplayWallInput(position_driver_config::INITIAL_WALL_X_MM):"keep")+
-        " Y="+(position_driver_config::REFERENCE_Y?DisplayWallInput(position_driver_config::INITIAL_WALL_Y_MM):"keep")+
-        " H="+(position_driver_config::REFERENCE_HEADING?DisplayWallInput(position_driver_config::INITIAL_HEADING_DEG):"keep");
+    const auto& start=position_driver_config::INITIAL_POSITION;
+    return std::string(start.name)+" | X="+(start.wallXMM>=0?DisplayWallInput(start.wallXMM):"keep")+
+        " Y="+(start.wallYMM>=0?DisplayWallInput(start.wallYMM):"keep")+
+        " H="+(position_driver_config::SET_INITIAL_HEADING?DisplayWallInput(start.headingDeg):"keep");
   }).WithPosition(5,2).WithSize(3,1);
-  tab.AddString("Navigation P8-r52",[this] {
+  tab.AddString("Navigation P8-r53",[this] {
     if (hardware_.HasDriveFault()) return hardware_.GetDriveStatus();
     if (autoLiftStartupActive_) return std::string("First Auto: calibrating lift / raising to clear sonar");
     if (!routineNotice_.empty()) return routineNotice_;
@@ -605,7 +595,7 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start) {
     if (navigation_.HasReference()) enter(PositionStage::Next,"Starting position sequence");
     else {
       UpdateNavigation(now,dt,true);
-      enter(PositionStage::InitialReference,"Initializing from RobotConfig.h");
+      enter(PositionStage::InitialReference,"Applying optional stopped references from RobotConfig.h");
     }
   }
   if (positionStage_==PositionStage::InitialReference) {
@@ -622,24 +612,21 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start) {
     }
     // Explicit guide positions are continuous pass-throughs; named task positions
     // are stops. The last guide, if no task follows, is itself a final stop.
-    std::ostringstream guides; bool explicitGuides=false;
-    while (nextPosition_+1<position_driver_config::ROUTE_COUNT && position_driver_config::PassThrough(position_driver_config::ROUTE[nextPosition_])) {
-      const auto guide=position_driver_config::Position(position_driver_config::ROUTE[nextPosition_++]);
-      if (explicitGuides) guides<<';';
-      guides<<guide.xMM<<','<<guide.yMM<<','<<guide.headingDeg; explicitGuides=true;
+    std::vector<RobotPose> guides;
+    while (nextPosition_+1<position_driver_config::ROUTE_COUNT && !position_driver_config::ROUTE[nextPosition_].stop) {
+      const auto& guide=position_driver_config::ROUTE[nextPosition_++];
+      guides.push_back({guide.xMM,guide.yMM,robot_geometry::Radians(guide.headingDeg)});
     }
-    activePosition_=position_driver_config::ROUTE[nextPosition_++];
-    const auto goal=position_driver_config::Position(activePosition_);
-    const auto path=explicitGuides?guides.str():GoalNavigationRoutine::DefaultIntermediates(initializedSource_,activePosition_);
-    if (!navigation_.StartGoal({goal.xMM,goal.yMM,robot_geometry::Radians(goal.headingDeg)},NavigationSample(now,dt),path)) {
+    activePosition_=nextPosition_++;
+    const auto& goal=position_driver_config::ROUTE[activePosition_];
+    if (!navigation_.StartGoal({goal.xMM,goal.yMM,robot_geometry::Radians(goal.headingDeg)},NavigationSample(now,dt),guides)) {
       StopPositionDriver(navigation_.Status()); return;
     }
-    activeGoal_=activePosition_;
     enter(PositionStage::Driving,std::string("To ")+goal.name);
   }
   if (positionStage_==PositionStage::Driving) {
     UpdateNavigation(now,dt);
-    const auto goal=position_driver_config::Position(activePosition_);
+    const auto goal=position_driver_config::ROUTE[activePosition_];
     positionStatus_=std::string("To ")+goal.name+" ("+DisplayNumber(goal.xMM,0)+","+
         DisplayNumber(goal.yMM,0)+","+DisplayNumber(goal.headingDeg,0)+") | "+navigation_.Status();
     if (navigation_.GetState()==GoalNavigationRoutine::State::Fault || navigation_.GetState()==GoalNavigationRoutine::State::Aborted) {
@@ -670,13 +657,13 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start) {
   if (driveStoppedSince_<0 || now-std::max(positionStageTime_,driveStoppedSince_)<position_driver_config::REFERENCE_SETTLE_S) return;
   if (!positionReferenceStarted_) {
     auto in=NavigationSample(now,dt,true);
-    const auto goal=position_driver_config::Position(activePosition_);
+    const auto goal=position_driver_config::ROUTE[activePosition_];
     PoseInitialization settings;
     settings.useArea=true; settings.areaPose={goal.xMM,goal.yMM,robot_geometry::Radians(goal.headingDeg)};
     // Only request axes supported by a valid, fresh, post-stop measurement
     // consistent with the named wall. Missing axes keep their odometry value.
     bool use[2]={false,false};
-    const double wall[2]={position_driver_config::WallX(activePosition_),position_driver_config::WallY(activePosition_)};
+    const double wall[2]={goal.wallXMM,goal.wallYMM};
     const double angle=robot_geometry::ArenaAngle(in.motion.pose.headingRad),co=std::cos(angle),si=std::sin(angle);
     for (int sensor=0;sensor<4;++sensor) {
       const bool ir=sensor==0 || sensor==2;
@@ -692,7 +679,7 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start) {
       const double direction[2]={std::cos(beam),std::sin(beam)};
       const double seed[2]={goal.xMM,goal.yMM},pose[2]={in.motion.pose.x_MM,in.motion.pose.y_MM};
       for (int axis=0;axis<2;++axis) {
-        if (axis==1 && !position_driver_config::HasWallY(activePosition_)) continue;
+        if (wall[axis]<0) continue;
         const double side=wall[axis]>=seed[axis]?1:-1;
         const double estimate=wall[axis]-origin[axis]-in.rangeMM[sensor]*direction[axis];
         const double limit=axis==0?localization_config::ARENA_WIDTH_MM:localization_config::ARENA_HEIGHT_MM;
@@ -701,16 +688,16 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start) {
           use[axis]=true;
       }
     }
-    settings.xMM=use[0]?DisplayWallInput(wall[0]):"-";
-    settings.yMM=use[1]?DisplayWallInput(wall[1]):"-";
-    settings.headingDeg="-"; // position referencing never changes the gyro heading
+    settings.xMM=use[0]?wall[0]:-1;
+    settings.yMM=use[1]?wall[1]:-1;
+    settings.setHeading=false; // arrival references never change the gyro frame
     if (!navigation_.InitializePose(settings)) { StopPositionDriver(navigation_.Status()); return; }
     positionReferenceStarted_=true;
   }
   UpdateNavigation(now,dt);
   positionStatus_=navigation_.InitializationStatus();
   if (navigation_.GetState()==GoalNavigationRoutine::State::Ready) {
-    initializedSource_=activePosition_<navigation_config::GOAL_COUNT?activePosition_:-1;
+
     if (positionStage_==PositionStage::FinalReference)
       enter(PositionStage::Complete,"Tape found on CH"+std::to_string(tapeSearch_.Channel())+"; sequence complete");
     else enter(PositionStage::Next,"Referenced; continuing position sequence");

@@ -36,7 +36,7 @@ Autonomous now applies a bounded common scaling before the final floor. For exam
 
 There are no individual motor trims, early-wheel holds or extra wheel-output ramps. Chassis limits remain half the estimated no-load wheel speed, 90% maximum electrical output, 400 mm/s^2 translation acceleration, and 90 deg/s rotation with 45 deg/s^2 acceleration. Chassis braking still reaches a true zero, which bypasses the running-duty floor.
 
-## Four-tab dashboard and position driver (P8-r52)
+## Four-tab dashboard and position driver (P8-r53)
 
 Exactly four custom tabs are published, each within **8 columns x 4 rows**:
 
@@ -51,54 +51,54 @@ The robot no longer publishes Motion, Storage test, Lift, Servos or Tape test ta
 
 Teleop is unchanged: center sticks to arm, left stick translates including diagonals, right stick rotates, D-pad jogs the lift. Triangle toggles FlexDIO 10 between 0/180 degrees; L1/R1 independently step FlexDIO 11 by +15/-15 degrees. Disabled/Test cannot drive actuators. **The first Autonomous enable now deliberately calibrates the lift.**
 
-### Initialize the pose
+### Route and initial placement: edit the first section of RobotConfig.h
 
-All navigation configuration now comes exclusively from **RobotConfig.h**, not dashboard values. There are no starting-area/destination dropdowns, editable wall/heading fields, queue-edit buttons or editable tape option. Navigation only publishes the settings and accepts **Initialize**, **Run** and **Stop** action requests. Editing a displayed telemetry value cannot change the path or pose reference. Manipulator height controls and standalone sensor/camera buttons retain their existing behavior.
+The beginning of **RobotConfig.h** now contains named **Waypoint** values and the route. Position IDs, configuration enums, parallel pose/wall arrays, source/destination matrix and string parsers have been removed. The remaining sections contain active hardware and controller settings. Speeds, gains, PWM floors, sensor conversions, lift/servo behavior and camera acquisition settings are retained.
 
-Edit **position_driver_config** before building/deploying:
+Each waypoint row has these fields:
 
-- **INITIAL_POSITION** selects the approximate named area; use -1 for a current/unnamed pose. It identifies the wall side, not measured robot-center X/Y.
-- **REFERENCE_X** and **REFERENCE_Y** independently enable wall referencing. A false flag preserves that odometry axis, equivalent to the former dashboard dash.
-- **INITIAL_WALL_X_MM** and **INITIAL_WALL_Y_MM** are global wall coordinates. Defaults derive from the named area's wall presets. X=0/2000 west/east, Y=0/2000 south/north; Y=1200 is the horizontal wall's south face.
-- **REFERENCE_HEADING** is false by default, preserving the existing gyro-derived arena heading. Set it true to assign **INITIAL_HEADING_DEG**, which defaults to the configured area's heading. This establishes a gyro-relative arena offset on a normal update without physical rotation or sampling changes.
+| Field | Meaning |
+| --- | --- |
+| name | Name shown on Navigation |
+| X, Y | Robot-center coordinates in mm |
+| heading | Degrees: 0 north, -90 east, +90 west |
+| stop | true = task stop; false = pass-through guide |
+| X-wall, Y-wall | Global obstacle coordinates for optional stopped references; -1 skips that axis |
 
-While Disabled, press **Initialize** to apply these compiled settings. Requested axes use valid fresh stopped ranges and rotated sensor mounts/beams; ensure each sees the intended wall. Missing requested readings leave initialization pending. The nominal area's center is never substituted for unavailable measurements. **Code initialization - walls,heading** shows the actual compiled setup, including which axes/heading are kept.
+Existing named values are **START**, **STORAGE_LEFT**, **STORAGE_RIGHT**, **DELIVERY_LEFT**, **DELIVERY_RIGHT**, **ST1**, **INTERMEDIATE_LEFT**, **INTERMEDIATE_RIGHT**, and **WEST_CLEARANCE**. Their poses retain the previous numerical values. Shared data types are in RobotTypes.h; RobotConfig.h contains settings, not lookup/selection algorithms.
 
-For Start (1000,900,-90), set REFERENCE_HEADING=true if you want Initialize to explicitly assign -90 while physically facing east. Initialization is also allowed in enabled Autonomous once lift startup finishes. A completed reference survives Disable/enable. After physically relocating, press Initialize again using the correct compiled settings. Returning to Start through navigation does not reset pose.
+Choose **INITIAL_POSITION=START** (or another named waypoint) and edit its row as needed. That pose is the startup odometry baseline and the approximate wall-side hint. On later Initialize requests, valid ranges refine current odometry; an unobserved axis keeps its current estimate rather than inventing a sensor correction.
 
-### Build and run a position queue
+**SET_INITIAL_HEADING=true** makes Initialize assign INITIAL_POSITION.headingDeg with a gyro-relative offset. This is now the default, preventing a stale heading frame after repositioning. Set it false to preserve the existing gyro-derived arena heading. The gyro sampling period and continuous yaw processing are unchanged.
 
-All poses are edited in **src/main/include/RobotConfig.h**. The read-only **Code route - name (X,Y,deg)** field displays the path's names and coordinates from those same constants.
+At Start the robot faces east/-90 degrees. The **left IR observes the horizontal wall at Y=1200**, so center Y = 1200 - left range - 60 mm. The **rear sonar observes the west wall at X=0**, so center X = rear range + 173 mm. A valid left IR cannot supply X at that heading.
 
-| Position | X mm | Y mm | Heading deg | Role |
-| --- | --- | --- | --- | --- |
-| Storage right | 1700 | 1700 | 90 | Stop |
-| Storage left | 300 | 1700 | -90 | Stop |
-| Delivery right | 1700 | 400 | 90 | Stop |
-| Delivery left | 300 | 400 | 0 | Stop |
-| Start | 1000 | 900 | -90 | Stop |
-| ST1 | 500 | 1760 | -90 | Stop |
-| Intermediate left | 500 | 900 | -90 | Pass-through |
-| Intermediate right | 1500 | 900 | -90 | Pass-through |
-| West clearance | 300 | 900 | -90 | Pass-through |
+### Optional references never block travel because a range is absent
 
-Edit **position_driver_config::ROUTE** to list one or more position IDs in travel order. For example:
+Press **Initialize** while Disabled, or use Run in enabled Autonomous. The robot still must be measured stopped before any global reference: zero chassis PWM, stationary encoder translation and gyro yaw, with fresh readings acquired after the stop.
 
-```cpp
-static constexpr int ROUTE[]={
-    CLEARANCE_POSITION,
-    navigation_config::STORAGE_LEFT,
-    navigation_config::STORAGE_TAPE_1
-};
-```
+Every available requested axis is corrected independently. If rear sonar is invalid, stale or obstructed, X stays unchanged, a usable left IR can still correct Y, and initialization completes. If every range is unusable, both coordinates stay unchanged and the configured gyro heading can still be assigned. For example, status can show **X kept (rear sonar unavailable); Y sensed (left IR)**. No axis receives an invalid reading.
 
-For one destination, use one ID, such as `{navigation_config::STORAGE_LEFT}`. Build and deploy after edits. Invalid IDs, an empty route, or more than MAX_ROUTE_POINTS=32 entries are rejected at compile time. Press **Run** in enabled Autonomous to execute the compiled list. Run does not read route values from NetworkTables. Repeated Run during travel does not restart it. Stop, Disable or a mode change cancels without automatic resume.
+Valid rear-sonar samples acquired later continue to assist the driving pose as the robot approaches a wall. This assistance remains bounded and checked against known wall geometry, with the actual acquisition heading and sensor mount taken into account. It does not commit global odometry during motion. Global range corrections remain limited to stopped reference/arrival phases.
 
-The current compiled route is **West clearance -> Storage left -> ST1**. Edit **GOALS**, **INTERMEDIATES** or **WEST_CLEARANCE** to change both control/display poses; **STARTING_WALLS** defines named wall defaults. All route, pose and initialization changes require only this header; coordinate checks no longer hard-code the former Start/ST1 values in the test source.
+The nominal initial placement should therefore be reasonably close to the physical starting position: an unavailable sensor cannot independently establish an unknown coordinate. After physically relocating during a program run, current odometry is retained on unsensed axes; initialization does not silently replace those axes with nominal coordinates.
 
-Named positions are precise stops followed by optional stopped references. Consecutive guide entries before a stop are combined as pass-throughs with relaxed 25 mm / 10 degree transit guidance. A guide chosen last becomes a final stop. If no explicit guides precede a named stop, the source/destination defaults from **navigation_config::ROUTES** apply. Start -> Storage left uses West clearance; Storage left -> ST1 is direct. Unknown named sources begin from current initialized odometry with the compiled path. Place segments and turns for robot/manipulator clearance; no automatic obstacle planner is present.
+### Build the exact route
 
-Run automatically requests the compiled initialization if no reference exists. Optional arrival references use fresh valid post-stop samples consistent with the configured walls and actual heading; missing axes retain odometry. Current **X (mm)**, **Y (mm)** and **Theta (deg)** are separate numeric tiles, suitable for independent plots; X/Y show the sensor-assisted pose while driving/searching and global odometry otherwise. Theta keeps the north=0, CCW-positive arena convention. The layout remains within 8 columns x 4 rows.
+Inside **position_driver_config**, the current route is:
+
+    static constexpr Waypoint INITIAL_POSITION=START;
+    static constexpr bool SET_INITIAL_HEADING=true;
+    static constexpr Waypoint ROUTE[]={WEST_CLEARANCE,STORAGE_LEFT,ST1};
+    static constexpr bool TAPE_AFTER_ROUTE=false;
+
+Change waypoint rows to edit numerical coordinates. Add, remove or reorder waypoint names in ROUTE to change the path. For one destination, use a single entry such as ROUTE[]={STORAGE_LEFT}. There is no hidden route generation: include all guides needed for clearance. For example, a cross-court transfer can explicitly use INTERMEDIATE_LEFT, INTERMEDIATE_RIGHT, DELIVERY_RIGHT. Build and deploy after edits.
+
+A stop=false point becomes a continuous guide before the next stop=true point, using relaxed 25 mm / 10 degree transit guidance. The last route point is always treated as the final stop, even when its stop flag is false. Named stops use 10 mm / 1 degree with simultaneous XY/rotation and optional stopped references. The route must contain 1..32 finite in-arena points; compile-time validation lives with the navigation controller rather than filling the configuration header with lookup functions.
+
+Navigation remains display-only for configuration. **Initialize / Run / Stop** are its only action inputs. The displayed route includes code-defined names and poses. Current **X (mm)**, **Y (mm)** and **Theta (deg)** remain separate numeric fields, with motor counts/speed/PWM retained. The four custom tabs and compact 8 x 4 layout are unchanged.
+
+Run while Autonomous is enabled executes the compiled route, automatically applying initialization first if needed. Run during first-enable lift startup remains queued until calibration and sonar clearance finish. Repeated Run while travelling does not restart it. Stop, Disable or mode change cancels without automatic resume. Manipulator, Sensing and Camera buttons retain their existing scope.
 
 ### Tape tasks under Sensing
 
@@ -155,7 +155,7 @@ The tape-test XY controller reads `position_control_config`; Navigation uses its
 
 This first version uses the four known outer arena walls plus the additional reference planes entered at initialization. It is sensor-assisted localization against known coordinates; it does not learn unknown obstacles as a SLAM system.
 
-The updated drawing's written restricted-region dimensions are recorded in `arena_config`: upper 230 x 780 mm, bottom band 2000 x 230 mm, and lower central strip 30 x 370 mm. The divider centreline is X=1000 mm; the lower strip spans X=985..1015 mm. Start is now X=1000 mm, as requested for the storage test. These are scene descriptions, not new route vetoes or obstacles inferred from floor tape.
+The unused restricted-region table has been removed. The court drawing remains the placement reference; the route is explicit and must clear the physical structures. Only the horizontal wall faces used by live range assistance remain in arena_config.
 
 The horizontal wooden wall below the upper region is separate from that restricted region. Its finite reference uses X=700..1300 mm (600 mm centred on X=1000), with faces Y=1200/1220 mm. These remain editable estimates based on the drawing and the user's approximate confirmation. `HORIZONTAL_WALL_REFERENCE_ENABLED` is now **true**. Only beams that intersect its actual span can reference it; beams passing its ends can still reference outer walls. The usual valid/fresh-reading and discrepancy checks apply, including sensor mount offsets and acquisition-time heading. This adds no sensor-required stop or clearance failure.
 
