@@ -187,16 +187,14 @@ class LiftPositionController {
   int blockedJog_=0;
   const char* status_="Lift stopped";
 };
-// Nonblocking full-stroke calibration. Bottom is the repeatable starting end;
-// the initial seek is not a measurement. Every complete up/down leg is counted.
+// Nonblocking calibration: home at bottom, measure one upward stroke, finish at top.
 class LiftStrokeCalibration {
  public:
-  enum class State { Idle,SeekBottom,BottomSettle,Up,TopSettle,Down,Done,Stopped };
+  enum class State { Idle,SeekBottom,BottomSettle,Up,TopSettle,Done,Stopped };
   constexpr bool Start(double now) {
     if (Running() || !Finite(now)) return false;
-    for (int i=0;i<lift_config::CALIBRATION_PASSES_PER_DIRECTION;++i) up_[i]=down_[i]=0;
-    upCount_=downCount_=0; baseline_=0; initialBottom_=true;
-    Enter(State::SeekBottom,now); status_="Seeking bottom (not counted)";
+    strokeCounts_=-1; baseline_=0;
+    Enter(State::SeekBottom,now); status_="Homing down at constant calibration PWM";
     return true;
   }
   constexpr void Abort() {
@@ -213,32 +211,22 @@ class LiftStrokeCalibration {
       Fail(settling?"Calibration stopped: endpoint did not settle":"Calibration stopped: limit not reached within travel timeout"); return;
     }
     if (state_==State::SeekBottom && lower) {
-      Enter(State::BottomSettle,now); status_="Bottom reached; settling encoder";
+      Enter(State::BottomSettle,now); status_="Bottom reached; establishing zero";
     } else if (state_==State::Up && upper) {
       Enter(State::TopSettle,now); status_="Upper reached; settling encoder";
-    } else if (state_==State::Down && lower) {
-      Enter(State::BottomSettle,now); status_="Bottom reached; settling encoder";
     } else if (settling) {
       const bool pressed=state_==State::TopSettle?upper:lower;
       if (!pressed) stableSince_=-1;
       else {
         if (stableSince_<0 || raw!=previousRaw_) stableSince_=now;
         if (now-stableSince_>=lift_config::ENDPOINT_SETTLE_S) {
-          if (state_==State::TopSettle) {
+          if (state_==State::BottomSettle) {
+            baseline_=raw;
+            Enter(State::Up,now); status_="Single upward stroke at constant calibration PWM";
+          } else {
             const double span=raw-baseline_;
             if (span<=0) { Fail("Calibration stopped: upward encoder delta must be positive"); return; }
-            up_[upCount_++]=span; baseline_=raw;
-            Enter(State::Down,now); status_="Downward pass: constant duty";
-          } else {
-            if (!initialBottom_) {
-              const double span=baseline_-raw;
-              if (span<=0) { Fail("Calibration stopped: downward encoder delta must be positive"); return; }
-              down_[downCount_++]=span;
-            }
-            initialBottom_=false; baseline_=raw;
-            if (downCount_==lift_config::CALIBRATION_PASSES_PER_DIRECTION) {
-              state_=State::Done; status_="Two cycles complete; bottom zero set";
-            } else { Enter(State::Up,now); status_="Upward pass: constant duty"; }
+            strokeCounts_=span; state_=State::Done; status_="Calibration complete at upper limit";
           }
         }
       }
@@ -246,33 +234,19 @@ class LiftStrokeCalibration {
     previousRaw_=raw;
   }
   constexpr bool Running() const { return state_==State::SeekBottom || state_==State::BottomSettle ||
-      state_==State::Up || state_==State::TopSettle || state_==State::Down; }
+      state_==State::Up || state_==State::TopSettle; }
   constexpr bool Complete() const { return state_==State::Done; }
-  constexpr int Direction() const { return state_==State::Up?1:((state_==State::Down || state_==State::SeekBottom)?-1:0); }
-  constexpr int UpCount() const { return upCount_; }
-  constexpr int DownCount() const { return downCount_; }
-  constexpr double UpSample(int i) const { return i>=0 && i<upCount_?up_[i]:-1; }
-  constexpr double DownSample(int i) const { return i>=0 && i<downCount_?down_[i]:-1; }
-  constexpr double UpMean() const { return Mean(up_,upCount_); }
-  constexpr double DownMean() const { return Mean(down_,downCount_); }
-  constexpr double MeanCounts() const { return Complete()?(UpMean()+DownMean())/2:-1; }
+  constexpr int Direction() const { return state_==State::Up?1:(state_==State::SeekBottom?-1:0); }
+  constexpr double StrokeCounts() const { return Complete()?strokeCounts_:-1; }
   constexpr const char* Status() const { return status_; }
  private:
   static constexpr bool Finite(double x) { return x==x && x>-1e15 && x<1e15; }
-  static constexpr double Mean(const double* values,int count) {
-    if (!count) return -1;
-    double sum=0; for (int i=0;i<count;++i) sum+=values[i]; return sum/count;
-  }
   constexpr void Enter(State state,double now) { state_=state; stateSince_=now; stableSince_=-1; }
   constexpr void Fail(const char* status) { state_=State::Stopped; status_=status; }
   State state_=State::Idle;
-  double up_[lift_config::CALIBRATION_PASSES_PER_DIRECTION]={},down_[lift_config::CALIBRATION_PASSES_PER_DIRECTION]={};
-  int upCount_=0,downCount_=0;
-  double baseline_=0,previousRaw_=0,stateSince_=0,stableSince_=-1;
-  bool initialBottom_=true;
+  double strokeCounts_=-1,baseline_=0,previousRaw_=0,stateSince_=0,stableSince_=-1;
   const char* status_="Calibration not started";
 };
-
 // Keep each button's press independent. Held buttons produce one action, not
 // a repeating step. Release after enable/reconnect before accepting a press.
 class ServoTeleopController {
@@ -317,15 +291,15 @@ inline constexpr int TitanPercent(double output,double cap) {
   const int percent=std::min(maximum,wanted);
   return output<0?-percent:percent;
 }
-// One PWM resolver for every lift task; no caller-supplied duty or drive floor.
-inline constexpr int LiftTitanPercent(int direction,bool upper,bool lower) {
+// Fixed calibration PWM bypasses the normal running floor; limits still win.
+inline constexpr int LiftCalibrationTitanPercent(int direction,bool upper,bool lower) {
   if ((direction!=1 && direction!=-1) || (upper && lower) ||
       (direction>0 && upper) || (direction<0 && lower)) return 0;
-  const double duty=direction>0?lift_config::UP_OUTPUT:-lift_config::DOWN_OUTPUT;
+  const double duty=direction>0?lift_config::CALIBRATION_UP_OUTPUT:-lift_config::CALIBRATION_DOWN_OUTPUT;
   return TitanPercent(duty,std::fabs(duty));
 }
 // Normal position control may request a smaller duty than the direction cap.
-// Calibration still uses LiftTitanPercent's constant configured duty.
+// Calibration still uses LiftCalibrationTitanPercent's constant configured duty.
 inline constexpr int LiftPositionTitanPercent(double output,bool upper,bool lower) {
   if (!std::isfinite(output) || output==0 || (upper && lower) ||
       (output>0 && upper) || (output<0 && lower)) return 0;
@@ -354,14 +328,22 @@ inline double TitanSetArgument(int percent) {
 // e.g. lateral travel needs 15/30/15, not three independent 15% floors. Bound
 // the common increase to 30% peak so a nearly cancelled wheel cannot boost a
 // larger command all the way to the electrical cap. Teleop does not call this.
-inline void PrepareAutonomousVector(double (&output)[3],double cap) {
+static_assert(wheel_drive_config::AUTO_NEUTRAL_WHEEL_RATIO>=0 && wheel_drive_config::AUTO_NEUTRAL_WHEEL_RATIO<0.5,
+              "Autonomous neutral-wheel ratio must preserve the 1:2 lateral wheel pattern");
+inline constexpr void PrepareAutonomousVector(double (&output)[3],double cap) {
   double smallest=1,peak=0;
   for (double x:output) {
     if (!std::isfinite(x)) { for (auto& v:output) v=0; return; }
-    if (std::fabs(x)>0) smallest=std::min(smallest,std::fabs(x));
     peak=std::max(peak,std::fabs(x));
   }
   if (peak==0 || !std::isfinite(cap) || cap<=0) return;
+  // Keep approximately neutral wheels off BEFORE common floor scaling; e.g.
+  // [0.2,0.002,-0.2] must not become [0.3,0.15,-0.3]. This deadband is a
+  // shared vector rule, not a port-specific trim. Teleop never calls it.
+  for (auto& x:output) {
+    if (std::fabs(x)<wheel_drive_config::AUTO_NEUTRAL_WHEEL_RATIO*peak) x=0;
+    if (std::fabs(x)>0) smallest=std::min(smallest,std::fabs(x));
+  }
   const double floor=wheel_drive_config::MIN_RUNNING_OUTPUT;
   const double allowed=std::min(cap,std::max(peak,wheel_drive_config::VECTOR_PEAK_FLOOR_MULTIPLIER*floor));
   const double scale=std::max(1.0,std::min(floor/smallest,allowed/peak));

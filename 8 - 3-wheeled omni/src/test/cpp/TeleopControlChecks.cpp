@@ -128,13 +128,13 @@ constexpr bool LiftDirectionAndLimitInterlocks() {
   lift.Update(false,-1,false,false,0,30.18); return lift.Output()==0;
 }
 static_assert(LiftDirectionAndLimitInterlocks(),"Continuous lift command in either mode; directional endpoints stop M3 but permit retreat");
-static_assert(motor_output::LiftTitanPercent(1,false,false)==static_cast<int>(std::floor(lift_config::UP_OUTPUT*100+1e-9)) &&
-              motor_output::LiftTitanPercent(-1,false,false)==-static_cast<int>(std::floor(lift_config::DOWN_OUTPUT*100+1e-9)),
+static_assert(motor_output::LiftCalibrationTitanPercent(1,false,false)==static_cast<int>(std::floor(lift_config::CALIBRATION_UP_OUTPUT*100+1e-9)) &&
+              motor_output::LiftCalibrationTitanPercent(-1,false,false)==-static_cast<int>(std::floor(lift_config::CALIBRATION_DOWN_OUTPUT*100+1e-9)),
               "Final M3 electrical commands must use the RobotConfig lift duties, not old values or the wheel floor");
-static_assert(motor_output::LiftTitanPercent(1,true,false)==0 && motor_output::LiftTitanPercent(-1,false,true)==0 &&
-              motor_output::LiftTitanPercent(1,true,true)==0 && motor_output::LiftTitanPercent(-1,true,true)==0 &&
-              motor_output::LiftTitanPercent(0,false,false)==0 && motor_output::LiftTitanPercent(2,false,false)==0 &&
-              motor_output::LiftTitanPercent(1,false,true)>0 && motor_output::LiftTitanPercent(-1,true,false)<0,
+static_assert(motor_output::LiftCalibrationTitanPercent(1,true,false)==0 && motor_output::LiftCalibrationTitanPercent(-1,false,true)==0 &&
+              motor_output::LiftCalibrationTitanPercent(1,true,true)==0 && motor_output::LiftCalibrationTitanPercent(-1,true,true)==0 &&
+              motor_output::LiftCalibrationTitanPercent(0,false,false)==0 && motor_output::LiftCalibrationTitanPercent(2,false,false)==0 &&
+              motor_output::LiftCalibrationTitanPercent(1,false,true)>0 && motor_output::LiftCalibrationTitanPercent(-1,true,false)<0,
               "Final lift output stops at each respective limit, permits retreat, and rejects invalid directions");
 static_assert(LiftController::LimitOutput(1,true,false)==0 && LiftController::LimitOutput(-1,false,true)==0 &&
               LiftController::LimitOutput(1,false,true)==lift_config::UP_OUTPUT &&
@@ -154,14 +154,14 @@ constexpr bool LiftStrokeIsMeasuredNotAssumed() {
 static_assert(LiftStrokeIsMeasuredNotAssumed(),"Confirmed upward-positive encoder; no assumed stroke or wheel-to-height conversion");
 constexpr bool LiftCalibrationEndpointAndCancelContract() {
   LiftStrokeCalibration c;
-  if (c.Complete() || c.MeanCounts()!=-1 || !c.Start(0) || c.Direction()!=-1) return false;
+  if (c.Complete() || c.StrokeCounts()!=-1 || !c.Start(0) || c.Direction()!=-1) return false;
   if (c.Start(0.01)) return false; // a second click cannot reset a running calibration
   c.Update(true,true,false,500,0.02); // starting at the top: retreat toward bottom
   if (c.Direction()!=-1) return false;
   c.Update(true,false,true,100,0.04);
-  if (c.Direction()!=0 || c.UpCount()!=0 || c.DownCount()!=0) return false; // seek is not counted
+  if (c.Direction()!=0 || c.StrokeCounts()!=-1) return false; // seek is not counted
   c.Abort();
-  if (c.Running() || c.Complete() || c.Direction()!=0 || c.MeanCounts()!=-1) return false;
+  if (c.Running() || c.Complete() || c.Direction()!=0 || c.StrokeCounts()!=-1) return false;
   c.Start(1); c.Update(false,false,false,100,1.02);
   if (c.Running() || c.Direction()!=0) return false; // Disable/disconnect cancels
   c.Start(2); c.Update(true,true,true,100,2.02);
@@ -169,14 +169,31 @@ constexpr bool LiftCalibrationEndpointAndCancelContract() {
   c.Start(3); c.Update(true,false,false,100,3+lift_config::CALIBRATION_TRAVEL_TIMEOUT_S);
   return !c.Running() && !c.Complete() && c.Direction()==0;
 }
-static_assert(lift_config::CALIBRATION_PASSES_PER_DIRECTION==2,"Warm-up calibration runs two complete passes in each direction");
+
 static_assert(LiftCalibrationEndpointAndCancelContract(),"Calibration excludes homing, stops at contact, cancels on loss of enable and bounds a missing-limit seek");
+constexpr bool LiftCalibrationHomesThenRisesExactlyOnce() {
+  LiftStrokeCalibration c;
+  if (!c.Start(0) || c.Direction()!=-1) return false;
+  c.Update(true,false,true,100,0.02);
+  if (c.Direction()!=0) return false;
+  c.Update(true,false,true,100,0.04);
+  c.Update(true,false,true,100,0.04+lift_config::ENDPOINT_SETTLE_S+0.01);
+  if (c.Direction()!=1 || c.Complete()) return false;
+  c.Update(true,true,false,3906,1);
+  if (c.Direction()!=0 || c.Complete()) return false;
+  c.Update(true,true,false,3906,1.02);
+  c.Update(true,true,false,3906,1.02+lift_config::ENDPOINT_SETTLE_S+0.01);
+  if (!c.Complete() || c.Running() || c.Direction()!=0 || c.StrokeCounts()!=3806) return false;
+  c.Update(true,false,false,3906,2); // releasing a switch cannot start a return/down leg
+  return c.Complete() && c.Direction()==0;
+}
+static_assert(LiftCalibrationHomesThenRisesExactlyOnce(),"Calibration homes bottom, makes one upward stroke, and finishes stopped at top");
 constexpr bool CalibratedStrokeSurvivesStop() {
   LiftController c;
   c.SetCalibratedStroke(1000.5); c.Stop(); c.SetCalibratedStroke(-1);
   return c.HasStroke() && c.StrokeCounts()==1000.5;
 }
-static_assert(CalibratedStrokeSurvivesStop(),"Only a positive completed calibration replaces stroke; Stop retains the fractional count average");
+static_assert(CalibratedStrokeSurvivesStop(),"Only a positive completed calibration replaces stroke; Stop retains the measured count span");
 constexpr bool LiftHeightScaleAndZero() {
   LiftController c;
   if (c.HeightMM(100)!=-1) return false;
@@ -259,8 +276,8 @@ static_assert(LiftUnreferencedJogLimitLatch(),"Switch bounce cannot restart a he
 static_assert(motor_output::LiftPositionTitanPercent(0,false,false)==0 &&
               motor_output::LiftPositionTitanPercent(0.01,false,false)==static_cast<int>(lift_config::MIN_RUNNING_OUTPUT*100) &&
               motor_output::LiftPositionTitanPercent(-0.01,false,false)==-static_cast<int>(lift_config::MIN_RUNNING_OUTPUT*100) &&
-              motor_output::LiftPositionTitanPercent(1,false,false)==motor_output::LiftTitanPercent(1,false,false) &&
-              motor_output::LiftPositionTitanPercent(-1,false,false)==motor_output::LiftTitanPercent(-1,false,false) &&
+              motor_output::LiftPositionTitanPercent(1,false,false)==static_cast<int>(std::floor(lift_config::UP_OUTPUT*100+1e-9)) &&
+              motor_output::LiftPositionTitanPercent(-1,false,false)==-static_cast<int>(std::floor(lift_config::DOWN_OUTPUT*100+1e-9)) &&
               motor_output::LiftPositionTitanPercent(0.2,true,false)==0 &&
               motor_output::LiftPositionTitanPercent(-0.2,false,true)==0,
               "Variable lift PWM retains the nonzero floor, independent caps, true zero and final physical switch guards");
@@ -301,6 +318,23 @@ constexpr bool ConfiguredRouteAndDetectionContract() {
       TapeSearchController::DetectedChannel(invalid,true)==-1 && TapeSearchController::DetectedChannel(tape,true)==3;
 }
 static_assert(ConfiguredRouteAndDetectionContract(),"Code-defined waypoints/route are valid, and only valid normalized black samples detect tape");
+
+constexpr bool AutonomousNeutralWheelDoesNotCauseSteering() {
+  double forward[3]={0.02,0.0002,-0.02};
+  motor_output::PrepareAutonomousVector(forward,0.9);
+  if (forward[1]!=0 || motor_output::WheelTitanPercent(0,forward[0],0.9)!=-15 ||
+      motor_output::WheelTitanPercent(2,forward[2],0.9)!=15) return false;
+  double lateral[3]={0.05,-0.1,0.05};
+  motor_output::PrepareAutonomousVector(lateral,0.9);
+  if (std::fabs(lateral[0]-0.15)>1e-9 || std::fabs(lateral[1]+0.30)>1e-9 ||
+      std::fabs(lateral[2]-0.15)>1e-9) return false;
+  double yaw[3]={0.01,0.01,0.01};
+  motor_output::PrepareAutonomousVector(yaw,0.9);
+  for (double value:yaw) if (std::fabs(value-0.15)>1e-9) return false;
+  return true;
+}
+static_assert(AutonomousNeutralWheelDoesNotCauseSteering(),
+              "Near-neutral Auto wheels stay off; forward, lateral and yaw retain active 15% minimum and ratios");
 
 static_assert(!LiftController::FrontSonarClear(false,150,false,false) &&
               !LiftController::FrontSonarClear(true,118.9,false,false) &&

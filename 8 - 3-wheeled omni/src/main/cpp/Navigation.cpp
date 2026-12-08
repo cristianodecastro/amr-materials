@@ -56,6 +56,8 @@ bool GoalNavigationRoutine::InitializePose(const PoseInitialization& settings) {
   initialHeadingPending_=settings.setHeading;
   initialHeading_=robot_geometry::Wrap(robot_geometry::Radians(settings.headingDeg));
   initialUseArea_=settings.useArea; initialArea_=settings.areaPose;
+  initialSeedPosition_=settings.seedPosition;
+  if (initialSeedPosition_ && !initialUseArea_) return reject("Known placement needs its configured pose");
   if (initialUseArea_ && !robot_geometry::Finite(initialArea_)) return reject("Starting area is not finite");
   for (auto& wallReference:walls_) wallReference=WallReference{};
   for (auto& offset:rangeOffset_) offset=0;
@@ -289,6 +291,10 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
       status_=initializationStatus_="Reference pending: waiting for chassis to stop"; return;
     }
     requestedPose_=m.pose;
+    if (initialSeedPosition_) {
+      if (initialRequested_[0]) requestedPose_.x_MM=initialArea_.x_MM;
+      if (initialRequested_[1]) requestedPose_.y_MM=initialArea_.y_MM;
+    }
     if (initialHeadingPending_) requestedPose_.headingRad=initialHeading_;
     poseResetPending_=initialHeadingPending_;
     const double h=requestedPose_.headingRad;
@@ -299,6 +305,7 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
     static const char* names[4]={"left IR","rear sonar","right IR","front sonar"};
     for (int axis=0;axis<2;++axis) {
       int chosen=-1,facing=-1; double strongest=0,bestDirection=0,estimate=0;
+      bool inconsistent=false;
       const double side=initialWall_[axis]>=seedCoordinate[axis]?1:-1;
       if (initialRequested_[axis]) for (int sensor=0;sensor<4;++sensor) {
         const auto ray=SensorRay({0,0,h},sensor);
@@ -309,6 +316,11 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
         const double value=initialWall_[axis]-ray.origin[axis]-in.rangeMM[sensor]*ray.direction[axis];
         const double limit=axis==0?localization_config::ARENA_WIDTH_MM:localization_config::ARENA_HEIGHT_MM;
         if (!std::isfinite(value) || value<0 || value>limit) continue;
+        // A plausible voltage/echo alone does not identify the intended wall.
+        // At a declared placement, reject divider/object returns far from it.
+        if (initialSeedPosition_ && std::fabs(value-seedCoordinate[axis])>navigation_config::WALL_MAX_INNOVATION_MM) {
+          inconsistent=true; continue;
+        }
         strongest=component; chosen=sensor; estimate=value;
       }
       if (chosen>=0) {
@@ -316,13 +328,16 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
         if (axis==0) requestedPose_.x_MM=estimate; else requestedPose_.y_MM=estimate;
       }
       if (axis) initializationStatus_+="; ";
-      initializationStatus_+=std::string(axis==0?"X ":"Y ")+(chosen>=0?"sensed (":"kept (");
+      initializationStatus_+=std::string(axis==0?"X ":"Y ")+(chosen>=0?"sensed (":
+          (initialSeedPosition_ && initialRequested_[axis]?"preset (":"kept ("));
       initializationStatus_+=chosen>=0?names[chosen]:
-          (!initialRequested_[axis]?"not requested":(facing>=0?std::string(names[facing])+" unavailable":"no beam faces wall"));
+          (!initialRequested_[axis]?"not requested":(inconsistent?"echo disagrees":
+          (facing>=0?std::string(names[facing])+" unavailable":"no beam faces wall")));
       initializationStatus_+=")";
 
     }
-    // Missing/stale/blocked ranges never prevent travel and never reset an axis.
+    // Missing ranges never block travel or become corrections. Explicit known
+    // placement uses its preset on unsensed axes; ordinary references keep XY.
     poseResetPending_=true; state_=State::ReferenceReady; status_="Pose reference ready"; return;
   }
   if (state_==State::ReferenceReady) return;

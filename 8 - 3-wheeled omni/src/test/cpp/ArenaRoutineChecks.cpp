@@ -880,6 +880,40 @@ void StartUsesAvailableYWithoutWaitingForRearX() {
   REQUIRE_ARENA(nav.RequestedPose().x_MM==1000 && nav.RequestedPose().y_MM==900);
   nav.ConfirmReference(); REQUIRE_ARENA(nav.HasReference());
 }
+void KnownPlacementRejectsOldPoseAndWrongWallReturns() {
+  GoalNavigationRoutine nav;
+  NavigationInput in; in.driveOutputsZero=true; in.stoppedSince=0;
+  in.motion={{300,400,0},2,0.02,true,false,false,0}; // stale previous mission estimate
+  PoseInitialization settings;
+  settings.xMM=0; settings.yMM=1200; settings.headingDeg=-90; settings.setHeading=true;
+  settings.useArea=settings.seedPosition=true; settings.areaPose={1000,900,-robot_geometry::PI/2};
+  in.valid[0]=true; in.rangeMM[0]=240; in.stamp[0]=2;
+  REQUIRE_ARENA(nav.InitializePose(settings)); nav.Update(in);
+  REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::ReferenceReady);
+  REQUIRE_ARENA(nav.RequestedPose().x_MM==1000 && Near(nav.RequestedPose().y_MM,900));
+  nav.ConfirmReference();
+  // Both readings are electrically valid, but inconsistent with the declared placement.
+  in.valid[1]=true; in.rangeMM[1]=127; in.stamp[1]=2; in.rangeMM[0]=400;
+  REQUIRE_ARENA(nav.InitializePose(settings)); nav.Update(in);
+  REQUIRE_ARENA(nav.RequestedPose().x_MM==1000 && nav.RequestedPose().y_MM==900);
+  REQUIRE_ARENA(nav.InitializationStatus().find("echo disagrees")!=std::string::npos);
+  nav.ConfirmReference();
+  // An explicitly skipped axis (-1) still keeps its current coordinate.
+  settings.xMM=-1; in.rangeMM[0]=240;
+  REQUIRE_ARENA(nav.InitializePose(settings)); nav.Update(in);
+  REQUIRE_ARENA(nav.RequestedPose().x_MM==300 && Near(nav.RequestedPose().y_MM,900));
+  nav.ConfirmReference(); settings.xMM=0;
+  // Arrival references preserve unobserved axes and do not reset to a named preset.
+  for (auto& valid:in.valid) valid=false;
+  settings.seedPosition=false; settings.setHeading=false;
+  REQUIRE_ARENA(nav.InitializePose(settings)); nav.Update(in);
+  REQUIRE_ARENA(nav.RequestedPose().x_MM==300 && nav.RequestedPose().y_MM==400);
+  nav.ConfirmReference();
+  // A clicked known-placement initialization still cannot reset a moving chassis.
+  settings.seedPosition=true; in.driveOutputsZero=false;
+  REQUIRE_ARENA(nav.InitializePose(settings)); nav.Update(in);
+  REQUIRE_ARENA(!nav.NeedsPoseReset());
+}
 void YawDirectionCheckAllowsDelayedReversalButRejectsSustainedOpposition() {
   HeadingMotionControl feedback;
   // A newly requested CCW correction may initially brake a CW turn. The
@@ -916,6 +950,7 @@ void RunActiveChecks() {
   BoundedLateSamplesKeepOdometryAndAutoDriveHealthy(); HealthFailuresIdentifyTheirActualSource();
   RangeCorrectionsUseEachBeamHeadingAndMount(); UnusableAndCloseRangesNeverVetoMotion();
   StoppedGoalCorrectionRequiresFreshStationaryRange(); MvpCodeRouteInput(); StartUsesAvailableYWithoutWaitingForRearX();
+  KnownPlacementRejectsOldPoseAndWrongWallReturns();
   TapeRoutineChecks(); WaypointSettlingDoesNotExpireProgressWatchdog();
 }
 }

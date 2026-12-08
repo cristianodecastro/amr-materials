@@ -85,6 +85,7 @@ struct PoseInitialization {
   bool setHeading=false;
   bool useArea=false;
   RobotPose areaPose={0,0,0}; // approximate region, for choosing wall-facing rays only
+  bool seedPosition=false; // explicit known placement, never an arrival reference
 };
 // Editable pose route with optional range-based XY odometry support.
 class GoalNavigationRoutine {
@@ -153,7 +154,7 @@ class GoalNavigationRoutine {
   ArenaPoint positionCorrection_={0,0};
   bool initialRequested_[2]={false,false};
   double initialWall_[2]={0,0},initialHeading_=0;
-  bool initialHeadingPending_=false,poseResetPending_=false,initialUseArea_=false;
+  bool initialHeadingPending_=false,poseResetPending_=false,initialUseArea_=false,initialSeedPosition_=false;
   RobotPose initialArea_={0,0,0};
   HeadingMotionControl heading_;
   std::string status_="Set initialization, then Initialize pose";

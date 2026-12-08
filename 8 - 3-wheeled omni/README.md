@@ -34,9 +34,11 @@ The mixer produces proportional wheel requests with common saturation. At the fi
 
 Autonomous now applies a bounded common scaling before the final floor. For example, a small lateral request needs wheel magnitudes 15/30/15 to preserve zero yaw; independently flooring all three to 15 changes the chassis direction. The common scaling preserves ratios where possible and never raises an already larger command above its existing peak just to satisfy a nearly cancelled wheel. Its increased peak is bounded to 30% (or the lower electrical cap). The final per-wheel 15% rule still applies. Teleop does not use this new common scaling, and encoder readings never apply motor trims.
 
+Before this Auto-only scaling, wheel requests below **AUTO_NEUTRAL_WHEEL_RATIO=0.10** of the largest wheel request are now set to true zero. A tiny transverse correction must not turn a nearly stationary wheel into a 15% steering input. For example, duty requests 0.02 / 0.0002 / -0.02 produce 15% / 0 / -15% canonical duty, rather than boosting the main pair to 30% and the almost-neutral wheel to 15%. Lateral 1:2:1 and pure-rotation vectors remain active, with the normal PWM floor. This is a shared near-cancellation rule, not an individual wheel trim; Teleop does not use it. Its threshold is editable in wheel_drive_config.
+
 There are no individual motor trims, early-wheel holds or extra wheel-output ramps. Chassis limits remain half the estimated no-load wheel speed, 90% maximum electrical output, 400 mm/s^2 translation acceleration, and 90 deg/s rotation with 45 deg/s^2 acceleration. Chassis braking still reaches a true zero, which bypasses the running-duty floor.
 
-## Four-tab dashboard and position driver (P8-r53)
+## Four-tab dashboard and position driver (P8-r54)
 
 Exactly four custom tabs are published, each within **8 columns x 4 rows**:
 
@@ -67,7 +69,9 @@ Each waypoint row has these fields:
 
 Existing named values are **START**, **STORAGE_LEFT**, **STORAGE_RIGHT**, **DELIVERY_LEFT**, **DELIVERY_RIGHT**, **ST1**, **INTERMEDIATE_LEFT**, **INTERMEDIATE_RIGHT**, and **WEST_CLEARANCE**. Their poses retain the previous numerical values. Shared data types are in RobotTypes.h; RobotConfig.h contains settings, not lookup/selection algorithms.
 
-Choose **INITIAL_POSITION=START** (or another named waypoint) and edit its row as needed. That pose is the startup odometry baseline and the approximate wall-side hint. On later Initialize requests, valid ranges refine current odometry; an unobserved axis keeps its current estimate rather than inventing a sensor correction.
+Choose **INITIAL_POSITION=START** (or another named waypoint) and edit its row as needed. On an explicit **Initialize**, the robot must physically be at that configured placement. Once stopped, it installs that pose as the X/Y baseline and refines eligible axes with valid, consistent wall readings. An unobserved axis uses the configured placement, rather than retaining an estimate from a previous run. Ordinary arrival references remain incremental: they never reset the robot to a named pose.
+
+An explicitly skipped axis (wall coordinate **-1**) is the exception: it keeps its current coordinate even during Initialize. Thus X-only/Y-only initialization remains independent. Preset fallback applies to requested axes whose readings are unavailable or inconsistent.
 
 **SET_INITIAL_HEADING=true** makes Initialize assign INITIAL_POSITION.headingDeg with a gyro-relative offset. This is now the default, preventing a stale heading frame after repositioning. Set it false to preserve the existing gyro-derived arena heading. The gyro sampling period and continuous yaw processing are unchanged.
 
@@ -77,11 +81,11 @@ At Start the robot faces east/-90 degrees. The **left IR observes the horizontal
 
 Press **Initialize** while Disabled, or use Run in enabled Autonomous. The robot still must be measured stopped before any global reference: zero chassis PWM, stationary encoder translation and gyro yaw, with fresh readings acquired after the stop.
 
-Every available requested axis is corrected independently. If rear sonar is invalid, stale or obstructed, X stays unchanged, a usable left IR can still correct Y, and initialization completes. If every range is unusable, both coordinates stay unchanged and the configured gyro heading can still be assigned. For example, status can show **X kept (rear sonar unavailable); Y sensed (left IR)**. No axis receives an invalid reading.
+Every available requested axis is corrected independently. If rear sonar is invalid or stale, explicit initialization uses the configured X baseline, a usable left IR can still refine Y, and initialization completes. If every range is unusable, it uses the configured placement without claiming a sensor correction. For example, status can show **X preset (rear sonar unavailable); Y sensed (left IR)**. A return must also agree with the declared placement within **navigation_config::WALL_MAX_INNOVATION_MM=100**. In-range returns from an internal divider/object cannot move the initial pose far from Start. Disagreement keeps the preset and reports **echo disagrees**, without blocking travel. Ordinary non-seeding references still keep their unobserved coordinates unchanged.
 
 Valid rear-sonar samples acquired later continue to assist the driving pose as the robot approaches a wall. This assistance remains bounded and checked against known wall geometry, with the actual acquisition heading and sensor mount taken into account. It does not commit global odometry during motion. Global range corrections remain limited to stopped reference/arrival phases.
 
-The nominal initial placement should therefore be reasonably close to the physical starting position: an unavailable sensor cannot independently establish an unknown coordinate. After physically relocating during a program run, current odometry is retained on unsensed axes; initialization does not silently replace those axes with nominal coordinates.
+The configured initial placement must be reasonably close to the physical placement: an unavailable sensor cannot measure an unknown coordinate. After manually putting the robot back at Start, press **Initialize** before **Run**. Check the separate numeric displays, rather than the route-name field: X should be near 1000 mm, Y near 900 mm and theta -90 degrees. Run without a new Initialize continues from the existing localization/reference; it does not assume a physical relocation occurred.
 
 ### Build the exact route
 
@@ -110,7 +114,7 @@ Sensing also has **Tape from left / Tape from right / Stop tape** for the existi
 
 ### First-enable lift calibration and front-sonar clearance
 
-First Autonomous enable after program startup automatically seeks bottom, makes two full upper/bottom cycles at the existing constant +40%/-30% PWM, then requests the default 200 mm upper switch with normal position control. The chassis stays stopped through calibration and until the lift clears the front sonar. A Navigation Run pressed during this startup is retained; it starts afterward while the lift may continue upward to 200 mm.
+First Autonomous enable after program startup automatically seeks bottom at **-5% PWM**, then makes **one upward stroke at +5% PWM** and finishes at the upper switch. It retains the default 200 mm target without another traverse. The chassis stays stopped through calibration and until the lift clears the front sonar. A Navigation Run pressed during startup is retained and begins after this sequence finishes.
 
 Successful startup is remembered for the current program run, so later Autonomous enables do not repeat it. An interrupted unfinished startup retries on the next Autonomous enable. A calibration fault does not loop automatically: use **Manipulator / Calibrate lift**, then Run again. Manual calibration remains available and cancels an active XY task.
 
@@ -124,7 +128,7 @@ Navigation does not operate the servos or pick up pieces. Normal lift/XY tasks m
 
 Sonars use FlexDIO 2/3 front and 0/1 rear, even trigger/odd echo. IR uses Analog In 0 left and 1 right, retaining the Sharp x2 conversion and 60 mm offsets. Front sonar offset is 171.6 mm; rear 173 mm. Cobra analog J1 remains on I2C, CH0 leftmost through CH3 rightmost, with the supplied fixed white/black calibration.
 
-Fresh valid ranges assist a separate driving pose while moving. Global odometry references require zero chassis PWM, encoder body speed <=8 mm/s and gyro yaw <=0.5 deg/s. Optional stopped references wait 0.25 seconds and accept post-stop/post-stage samples. Invalid axes preserve odometry; no sensor-required travel veto is added.
+Fresh valid ranges assist a separate driving pose while moving. Global odometry references require zero chassis PWM, encoder body speed <=8 mm/s and gyro yaw <=0.5 deg/s. Optional stopped arrival references wait 0.25 seconds and accept post-stop/post-stage samples. Unobserved arrival axes preserve odometry; explicit initialization uses its configured baseline for requested axes. No sensor-required travel veto is added.
 
 Camera acquisition remains on demand. Take photo opens USB only for capture, closes it before PNG encoding and holds the last still preview at 1 fps without new USB acquisition. Images retain their 180-degree correction and save to /home/pi/SkillsChallenge/captures; copy them to C:\Users\LENOVO\Pictures\CameraServer on the PC. Photos never enable motion.
 
@@ -255,11 +259,11 @@ Height zero and diagnostic calibration counts are held in RAM across Stop/Disabl
 
 The **Manipulator** tab has **Calibrate lift**, usable whenever needed during enabled **Teleop or Autonomous** with Control Station attached. A press while Disabled/Test/disconnected is consumed without queuing later motion. Calibration can run without a joystick. Mode changes, Disable, Stop lift or Control Station loss cancel it with no automatic resume.
 
-The routine finds bottom first, then runs **two complete bottom -> upper -> bottom cycles** to establish zero, then automatically uses the normal ramped height controller to return to the default **200 mm** upper height. Thus there are two upward and two downward traversals; the initial bottom seek is an additional unmeasured homing movement if needed. Each traverse reaches the real switch. This exercises the mechanism through its first two full lifts before normal height tasks.
+The routine moves down until the bottom switch establishes zero, then moves up **once** until the upper switch is hit. If already at bottom, the downward seek is skipped by the limit guard. Calibration finishes at the upper **200 mm** position, with no return-to-bottom cycle and no additional raising move.
 
-Calibration bypasses position feedback and the normal ramp. It applies the header's fixed **UP_OUTPUT=0.40 (+40%)** and **DOWN_OUTPUT=0.30 (-30%)**. Those values remain directly editable, with no multiplier. Constant PWM does not guarantee identical mechanical velocity under different loads.
+Calibration bypasses position feedback, the normal ramp and the 15% running floor. It uses **CALIBRATION_UP_OUTPUT=0.05 (+5%)** and **CALIBRATION_DOWN_OUTPUT=0.05 (-5%)**, directly editable in RobotConfig.h. Normal position/jog caps remain **UP_OUTPUT=0.40 / DOWN_OUTPUT=0.30**. Constant PWM does not guarantee identical mechanical velocity under different loads.
 
-At contact the corresponding hardware limit immediately commands zero on the next normal control update. The routine then waits for the switch to remain pressed and encoder counts to stay unchanged for 0.10 s before reversing. It records two upward and two downward positive count deltas. **Calibration** combines status and progress out of 4. The four-traversal average remains internal and is omitted from the compact operator panel. The initial seek is excluded. The sample average does not change the user-supplied 3806-count height scale.
+At contact the corresponding hardware limit immediately commands zero on the next normal update. At bottom, the routine waits for the switch and encoder to remain stable for 0.10 s before starting the upward stroke. At top, it settles in the same way and completes. The single upward count span is retained as a diagnostic; there are no repeated samples or averaging arrays. It does not replace the user-supplied 3806-count height scale. **Calibration** displays the current phase or completion status.
 
 Calibration stops XY motion and cancels active navigation/tape tasks. Navigation Run during automatic startup is queued; other XY starts and normal height/jog inputs are ignored while it runs. Servo controls retain their normal enabled-Teleop gating. After a Teleop calibration, center the drive sticks to rearm driving. A repeat press does not reset a running calibration. Navigation Stop cancels automatic startup/calibration; Stop lift always cancels lift motion. Both switches pressed, invalid encoder/time, a nonpositive measured traverse, missing endpoint within `CALIBRATION_TRAVEL_TIMEOUT_S=60`, or failure to settle within `CALIBRATION_SETTLE_TIMEOUT_S=5` stop the calibration; these watchdogs do not impose a timed cutoff on ordinary lifting.
 
@@ -290,7 +294,7 @@ The method returns false if the mode is not attached/enabled Teleop or an Autono
 ### First physical evaluation
 
 1. Deploy project 8 and check **Manipulator / Lift status**. While Disabled, verify the two pressed indicators match the actual switches.
-2. Enable Teleop or Autonomous, press **Calibrate lift**, and let both full cycles finish. Confirm each contact stops M3, constant movement duties are +40/-30, Calibration reaches 4/4 and Zero known is true. It then raises with the normal controller to the default 200 mm target; At height becomes true once the upper switch is pressed and settled.
+2. Enable Teleop and press **Calibrate lift**, or enable Autonomous for its automatic first calibration. Confirm the downward seek uses -5%, the single upward stroke uses +5%, and each endpoint contact stops M3. Zero known becomes true at bottom; calibration completes at top with the displayed target at 200 mm. At height becomes true after the upper switch settles.
 3. Enter **50 mm**, press Go to height, and observe height/error/PWM. Check that PWM changes during acceleration and approach, then reaches zero within the configured tolerance. Evaluate other heights only after confirming the first controlled move behaves correctly.
 4. Test Stop lift and Disable during a move, and confirm manual D-pad release stops the lift. Verify the opposite direction can retreat from an active limit.
 

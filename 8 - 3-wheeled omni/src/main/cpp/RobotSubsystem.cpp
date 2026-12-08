@@ -197,9 +197,9 @@ void RobotSubsystem::UpdateLift(double now) {
   if (liftCalibration_.Running()) {
     liftCalibration_.Update(allowed,upper,lower,raw,now);
     if (liftCalibration_.Complete()) {
-      lift_.SetCalibratedStroke(liftCalibration_.MeanCounts()); // diagnostic span only; mm scale stays 200/3806
-      // The constant-duty cycles establish zero at bottom; normal closed-loop
-      // control then raises the lift to its configured default, without a click.
+      lift_.SetCalibratedStroke(liftCalibration_.StrokeCounts()); // diagnostic span only; mm scale stays 200/3806
+      // The single upward stroke already reached the top; keep the displayed
+      // default target at 200 mm without scheduling another traverse.
       SetLiftTargetMM(lift_config::DEFAULT_HEIGHT_MM);
     }
     hardware_.SetLiftDirection(liftCalibration_.Direction(),autonomous);
@@ -288,6 +288,7 @@ void RobotSubsystem::UpdateNavigation(double now,double dt,bool reference) {
       settings.setHeading=position_driver_config::SET_INITIAL_HEADING;
       settings.headingDeg=start.headingDeg;
       settings.useArea=true;
+      settings.seedPosition=true; // Initialize means the robot is at this configured placement
       settings.areaPose={start.xMM,start.yMM,robot_geometry::Radians(start.headingDeg)};
       navigation_.InitializePose(settings);
     }
@@ -426,9 +427,7 @@ void RobotSubsystem::InitializeManipulatorDashboard() {
     return liftNotice_.empty()?std::string(liftPosition_.Status()):liftNotice_;
   }).WithPosition(0,0).WithSize(4,1);
   tab.AddString("Calibration",[this] {
-    return std::string(liftCalibration_.Status())+" | "+
-        std::to_string(liftCalibration_.UpCount()+liftCalibration_.DownCount())+"/"+
-        std::to_string(2*lift_config::CALIBRATION_PASSES_PER_DIRECTION);
+    return std::string(liftCalibration_.Status());
   }).WithPosition(4,0).WithSize(4,1);
   tab.AddString("Height mm",[this] {
     return lift_.HasLowerReference()?DisplayNumber(lift_.HeightMM(hardware_.GetLiftEncoderRaw())):std::string("--");
@@ -546,7 +545,7 @@ void RobotSubsystem::InitializeNavigationDashboard() {
         " Y="+(start.wallYMM>=0?DisplayWallInput(start.wallYMM):"keep")+
         " H="+(position_driver_config::SET_INITIAL_HEADING?DisplayWallInput(start.headingDeg):"keep");
   }).WithPosition(5,2).WithSize(3,1);
-  tab.AddString("Navigation P8-r53",[this] {
+  tab.AddString("Navigation P8-r54",[this] {
     if (hardware_.HasDriveFault()) return hardware_.GetDriveStatus();
     if (autoLiftStartupActive_) return std::string("First Auto: calibrating lift / raising to clear sonar");
     if (!routineNotice_.empty()) return routineNotice_;

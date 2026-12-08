@@ -5,7 +5,8 @@
 
 // EDIT HERE FIRST. Units: mm and degrees. Heading 0=north, -90=east, +90=west.
 // For each waypoint: name, X, Y, heading, stop, X-wall, Y-wall.
-// Wall -1 keeps that odometry axis. stop=false is a continuous transit guide.
+// Wall -1 keeps that odometry axis. Requested initial axes start from the
+// configured pose, then use consistent readings. stop=false is a transit guide.
 namespace position_driver_config {
 static constexpr Waypoint START          ={"Start",             1000, 900,-90,true,    0,1200};
 static constexpr Waypoint STORAGE_LEFT   ={"Storage left",       300,1700,-90,true,    0,2000};
@@ -114,14 +115,18 @@ namespace lift_config {
 static constexpr int TITAN_PORT=3,UPPER_LIMIT_DIO=9,LOWER_LIMIT_DIO=8;
 // Confirmed NO switches: pressing closes signal to ground.
 static constexpr bool UPPER_ACTIVE_LEVEL=false,LOWER_ACTIVE_LEVEL=false;
-// Maximum normal duties; calibration uses these constant duties directly.
+// Maximum normal position/jog duties.
 // Edit duties directly: 0.40 = 40%. PWM is not regulated speed.
 static constexpr double UP_OUTPUT=0.40;
 static constexpr double DOWN_OUTPUT=0.30;
+// Calibration only: one seek to bottom, then one full upward stroke.
+static constexpr double CALIBRATION_UP_OUTPUT=0.28,CALIBRATION_DOWN_OUTPUT=0.2;
+static_assert(CALIBRATION_UP_OUTPUT>0 && CALIBRATION_UP_OUTPUT<=1 &&
+              CALIBRATION_DOWN_OUTPUT>0 && CALIBRATION_DOWN_OUTPUT<=1,
+              "Calibration duties must be above zero and at most 1.0");
 static_assert(UP_OUTPUT>0 && UP_OUTPUT<=1 && DOWN_OUTPUT>0 && DOWN_OUTPUT<=1,
               "Lift UP_OUTPUT and DOWN_OUTPUT must be above zero and at most 1.0 (100%)");
 static constexpr double ENDPOINT_SETTLE_S=0.10;
-static constexpr int CALIBRATION_PASSES_PER_DIRECTION=2;
 // Calibration-only watchdogs; no time restriction is added to Teleop lifting.
 static constexpr double CALIBRATION_TRAVEL_TIMEOUT_S=60,CALIBRATION_SETTLE_TIMEOUT_S=5;
 // User-measured Z travel; independent of wheel encoders and gear calculations.
@@ -158,6 +163,8 @@ namespace wheel_drive_config {
 // Applies to all nonzero drive commands in both modes; zero still means stop.
 static constexpr double MIN_RUNNING_OUTPUT=0.15;
 static constexpr double VECTOR_PEAK_FLOOR_MULTIPLIER=2;
+// Autonomous only: do not turn near-neutral wheel cancellation into 15% PWM.
+static constexpr double AUTO_NEUTRAL_WHEEL_RATIO=0.10; // fraction of largest wheel request
 static constexpr double COMMAND_STOP_MMPS=0.01,COMMAND_STOP_RADPS=0.0001;
 static constexpr double MAX_PLAUSIBLE_SPEED_FACTOR=3;
 static constexpr double SPEED_FILTER_S=0.060,SPEED_WINDOW_S=0.060,MAX_SAMPLE_S=0.10;

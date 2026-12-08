@@ -70,7 +70,7 @@ void Hardware::SetLiftDirection(int direction,bool autonomousCommand) {
     StopLift(); return;
   }
   // Calibration bypasses normal position ramps and uses the header duties.
-  const int percent=motor_output::LiftTitanPercent(direction,LiftUpperPressed(),LiftLowerPressed());
+  const int percent=motor_output::LiftCalibrationTitanPercent(direction,LiftUpperPressed(),LiftLowerPressed());
   if (percent==0) { StopLift(); return; }
   liftCommand_=percent/100.0;
   liftMotor_.Set(motor_output::TitanSetArgument(percent));
