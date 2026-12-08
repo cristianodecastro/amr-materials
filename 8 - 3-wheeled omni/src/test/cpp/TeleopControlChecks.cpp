@@ -292,15 +292,11 @@ constexpr bool ServoIndependentPressesAndModeGates() {
 }
 static_assert(ServoIndependentPressesAndModeGates(),"Triangle toggles; L1/R1 are independent edge steps, clamped and Teleop-gated");
 
-static_assert(localization_config::START_X_MM==1000 && localization_config::START_Y_MM==900 &&
-              localization_config::START_HEADING_DEG==-90,"Storage test begins at the declared Start pose facing east");
-static_assert(navigation_config::GOALS[navigation_config::STORAGE_TAPE_1].xMM==500 &&
-              navigation_config::GOALS[navigation_config::STORAGE_TAPE_1].yMM==1760 &&
-              navigation_config::GOALS[navigation_config::STORAGE_TAPE_1].headingDeg==-90,"ST1 is the supplied storage-tape approach pose");
+// Pose coordinates and chosen path are calibration/configuration, not fixed
+// test expectations: changing RobotConfig.h must not require editing checks.
 constexpr bool PositionCatalogueAndDetectionContract() {
   if (position_driver_config::POSITION_COUNT!=navigation_config::GOAL_COUNT+3 ||
-      sizeof(position_driver_config::DEFAULT_ROUTE)/sizeof(int)>position_driver_config::MAX_ROUTE_POINTS) return false;
-  for (int id:position_driver_config::DEFAULT_ROUTE) if (!position_driver_config::ValidPosition(id)) return false;
+      !position_driver_config::ValidRoute()) return false;
   for (int id=0;id<position_driver_config::POSITION_COUNT;++id) {
     const auto pose=position_driver_config::Position(id);
     if (!pose.name || pose.xMM<0 || pose.xMM>localization_config::ARENA_WIDTH_MM ||
@@ -310,8 +306,6 @@ constexpr bool PositionCatalogueAndDetectionContract() {
     for (int target=0;target<navigation_config::GOAL_COUNT;++target)
       for (int guide:navigation_config::ROUTES[source][target].guide)
         if (guide<navigation_config::NO_GUIDE || guide>navigation_config::RIGHT_GUIDE) return false;
-  if (navigation_config::ROUTES[navigation_config::START][navigation_config::STORAGE_LEFT].guide[0]!=navigation_config::LEFT_GUIDE ||
-      navigation_config::ROUTES[navigation_config::STORAGE_LEFT][navigation_config::STORAGE_TAPE_1].guide[0]!=navigation_config::NO_GUIDE) return false;
   const double white[4]={0,0,0,0},tape[4]={0,0,0,1},invalid[4]={0,0,-1,1};
   return TapeSearchController::DetectedChannel(white,true)==-1 && TapeSearchController::DetectedChannel(tape,false)==-1 &&
       TapeSearchController::DetectedChannel(invalid,true)==-1 && TapeSearchController::DetectedChannel(tape,true)==3;

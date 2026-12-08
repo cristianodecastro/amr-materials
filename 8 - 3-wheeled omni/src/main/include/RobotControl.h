@@ -10,7 +10,6 @@
 #include <frc/Ultrasonic.h>
 #include <frc/Timer.h>
 #include <frc/Joystick.h>
-#include <frc/smartdashboard/SendableChooser.h>
 #include <frc2/command/SubsystemBase.h>
 #include <networktables/NetworkTableEntry.h>
 #include <studica/TitanQuad.h>
@@ -175,7 +174,6 @@ class RobotSubsystem : public frc2::SubsystemBase {
   void InitializeSensingDashboard();
   void InitializeNavigationDashboard();
   void InitializeManipulatorDashboard();
-  void EditPositionQueue();
   void UpdatePositionDriver(double now,double dt,bool start);
   bool PositionDriverRunning() const;
   void StopPositionDriver(const std::string& status);
@@ -183,7 +181,6 @@ class RobotSubsystem : public frc2::SubsystemBase {
   bool FrontSonarClearNow();
   void UpdateLift(double now);
   void UpdateTeleopServos();
-  void UpdateStartingAreaSelection();
   void UpdateTeleopDrive(double dt);
   void UpdateSonarPoll(double now);
   void UpdateTapeRoutine(double now,double dt,bool startLeft,bool startRight,bool stop);
@@ -197,18 +194,14 @@ class RobotSubsystem : public frc2::SubsystemBase {
   enum class PositionStage { Idle, WaitingLift, InitialReference, Next, Driving, Reference, Scan, FinalReference, Complete, Stopped };
   PositionStage positionStage_=PositionStage::Idle;
   TapeSearchController tapeSearch_;
-  nt::NetworkTableEntry addPosition_,undoPosition_,clearPositions_,tapeAfterRoute_;
-  std::vector<int> pendingPositions_,activePositions_;
   unsigned nextPosition_=0;
   int activePosition_=-1;
-  bool activeTapeAfter_=false,positionReferenceStarted_=false;
+  bool positionReferenceStarted_=false;
   double positionStageTime_=0;
-  std::string positionStatus_="Choose positions, Add, then Run in enabled Autonomous";
+  std::string positionStatus_="Route is configured in RobotConfig.h; enable Autonomous, then Run";
   bool navigationSelected_=false;
-  nt::NetworkTableEntry initializePose_,goToGoal_,stopNavigation_,initialX_,initialY_,initialHeading_;
-  frc::SendableChooser<int> positionChooser_;
-  frc::SendableChooser<int> startingAreaChooser_;
-  int selectedStartingArea_=-1,initializedSource_=-1,activeGoal_=-1;
+  nt::NetworkTableEntry initializePose_,goToGoal_,stopNavigation_;
+  int initializedSource_=-1,activeGoal_=-1;
   nt::NetworkTableEntry startTapeLeft_,startTapeRight_,stopTape_;
   bool autonomousSession_=false;
   std::string routineNotice_;

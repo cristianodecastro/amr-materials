@@ -19,10 +19,6 @@ std::string DisplayNumber(double value,int decimals=1) {
   out<<std::fixed<<std::setprecision(decimals)<<value;
   return out.str();
 }
-std::string DisplayPose(const RobotPose& pose) {
-  return "X="+DisplayNumber(pose.x_MM,0)+" Y="+DisplayNumber(pose.y_MM,0)+
-      " H="+DisplayNumber(pose.headingRad*180/robot_geometry::PI,1);
-}
 std::string DisplayWallInput(double value) {
   // Keep the former std::to_string precision in editable inputs; only remove
   // redundant trailing zeros so preset wall coordinates fit their text tiles.
@@ -71,7 +67,7 @@ void RobotSubsystem::StopAll() {
   if (navigation_.IsRunning()) navigation_.Abort();
   startTapeLeft_.SetBoolean(false); startTapeRight_.SetBoolean(false); stopTape_.SetBoolean(false);
   initializePose_.SetBoolean(false); goToGoal_.SetBoolean(false); stopNavigation_.SetBoolean(false);
-  addPosition_.SetBoolean(false); undoPosition_.SetBoolean(false); clearPositions_.SetBoolean(false);
+
   localization_.SetAutonomousMode(false);
 }
 void RobotSubsystem::Periodic() {
@@ -99,8 +95,8 @@ void RobotSubsystem::Periodic() {
       bodySpeed<=heading_control_config::STATIONARY_SPEED_MMPS && std::fabs(yawSpeed)<=heading_control_config::STATIONARY_YAW_DPS;
   if (!still) driveStoppedSince_=-1;
   else if (driveStoppedSince_<0) driveStoppedSince_=now;
-  UpdateStartingAreaSelection();
-  EditPositionQueue();
+
+
   const auto pressed=[](nt::NetworkTableEntry& entry) {
     const bool value=entry.GetBoolean(false);
     if (value) entry.SetBoolean(false);
@@ -287,15 +283,19 @@ void RobotSubsystem::UpdateNavigation(double now,double dt,bool reference) {
       routineNotice_="Stop before reinitializing";
     else {
       PoseInitialization settings;
-      settings.xMM=initialX_.GetString("-"); settings.yMM=initialY_.GetString("-");
-      settings.headingDeg=initialHeading_.GetString("-");
-      settings.useArea=position_driver_config::ValidPosition(selectedStartingArea_);
+      // Configuration is compiled from RobotConfig.h; dashboard entries are
+      // display-only apart from Initialize/Run/Stop action requests.
+      settings.xMM=position_driver_config::REFERENCE_X?DisplayWallInput(position_driver_config::INITIAL_WALL_X_MM):"-";
+      settings.yMM=position_driver_config::REFERENCE_Y?DisplayWallInput(position_driver_config::INITIAL_WALL_Y_MM):"-";
+      settings.headingDeg=position_driver_config::REFERENCE_HEADING?DisplayWallInput(position_driver_config::INITIAL_HEADING_DEG):"-";
+      settings.useArea=position_driver_config::ValidPosition(position_driver_config::INITIAL_POSITION);
       if (settings.useArea) {
-        const auto seed=position_driver_config::Position(selectedStartingArea_);
+        const auto seed=position_driver_config::Position(position_driver_config::INITIAL_POSITION);
         settings.areaPose={seed.xMM,seed.yMM,robot_geometry::Radians(seed.headingDeg)};
       }
       if (navigation_.InitializePose(settings))
-        initializedSource_=selectedStartingArea_<navigation_config::GOAL_COUNT?selectedStartingArea_:-1;
+        initializedSource_=position_driver_config::INITIAL_POSITION>=0 &&
+            position_driver_config::INITIAL_POSITION<navigation_config::GOAL_COUNT?position_driver_config::INITIAL_POSITION:-1;
     }
   }
   if (hardware_.HasDriveFault() && navigation_.GetState()==GoalNavigationRoutine::State::Driving)
@@ -514,31 +514,49 @@ void RobotSubsystem::InitializeSensingDashboard() {
   }).WithPosition(5,3).WithSize(3,1);
   startTapeLeft_.SetBoolean(false); startTapeRight_.SetBoolean(false); stopTape_.SetBoolean(false);
 }
-void RobotSubsystem::UpdateStartingAreaSelection() {
-  if (PositionDriverRunning() || navigation_.IsRunning()) return;
-  const int selected=startingAreaChooser_.GetSelected();
-  if (selected<0 || selected>position_driver_config::POSITION_COUNT || selected==selectedStartingArea_) return;
-  navigation_.Enter(); initializedSource_=-1; selectedStartingArea_=selected;
-  positionStage_=PositionStage::Idle; routineNotice_.clear();
-  if (!position_driver_config::ValidPosition(selected)) return; // manual/current pose retains wall fields
-  initialX_.SetString(DisplayWallInput(position_driver_config::WallX(selected)));
-  initialY_.SetString(position_driver_config::HasWallY(selected)?DisplayWallInput(position_driver_config::WallY(selected)):"-");
-  // Heading remains an explicit operator input: '-' keeps the live gyro reference.
-}
 void RobotSubsystem::InitializeNavigationDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Navigation");
-  tab.AddString("Pose X Y mm H deg",[this] {
-    return DisplayPose(positionStage_==PositionStage::Driving || positionStage_==PositionStage::Scan?
-        navigation_.ControlPose():localization_.GetPose());
+  // Crucial pose components are independent numeric, supplier-only topics.
+  tab.AddNumber("X (mm)",[this] {
+    return (positionStage_==PositionStage::Driving || positionStage_==PositionStage::Scan?
+        navigation_.ControlPose():localization_.GetPose()).x_MM;
   }).WithPosition(0,0).WithSize(2,1);
+  tab.AddNumber("Y (mm)",[this] {
+    return (positionStage_==PositionStage::Driving || positionStage_==PositionStage::Scan?
+        navigation_.ControlPose():localization_.GetPose()).y_MM;
+  }).WithPosition(2,0).WithSize(2,1);
+  tab.AddNumber("Theta (deg)",[this] {
+    return localization_.GetPose().headingRad*180/robot_geometry::PI;
+  }).WithPosition(4,0).WithSize(2,1);
+  tab.AddBoolean("Enabled",[] { return frc::RobotState::IsEnabled(); }).WithPosition(6,0).WithSize(1,1);
+  tab.AddBoolean("IMU ready",[this] { return hardware_.IsImuReady(); }).WithPosition(7,0).WithSize(1,1);
   for (int i=0;i<localization_config::WHEEL_COUNT;++i) {
     const std::string port="M"+std::to_string(localization_config::WHEEL_TITAN_PORT[i]);
     tab.AddString(port+" count mmps PWM%",[this,i] {
       return DisplayNumber(hardware_.GetWheelEncoderRaw(i),0)+" / "+
           DisplayNumber(hardware_.GetWheelMeasuredMMps(i),0)+" / "+DisplayNumber(hardware_.GetWheelCommand(i)*100,0);
-    }).WithPosition(2+2*i,0).WithSize(2,1);
+    }).WithPosition(2*i,1).WithSize(2,1);
   }
-  tab.AddString("Navigation P8-r51",[this] {
+  tab.AddBoolean("Referenced",[this] { return navigation_.HasReference(); }).WithPosition(6,1).WithSize(1,1);
+  tab.AddBoolean("Tape at end",[] { return position_driver_config::TAPE_AFTER_ROUTE; }).WithPosition(7,1).WithSize(1,1);
+  tab.AddString("Code route - name (X,Y,deg)",[] {
+    std::string route;
+    for (int id:position_driver_config::ROUTE) {
+      const auto pose=position_driver_config::Position(id);
+      if (!route.empty()) route+=" > ";
+      route+=std::string(pose.name)+" ("+DisplayWallInput(pose.xMM)+","+
+          DisplayWallInput(pose.yMM)+","+DisplayWallInput(pose.headingDeg)+")";
+    }
+    return route;
+  }).WithPosition(0,2).WithSize(5,1);
+  tab.AddString("Code initialization - walls,heading",[] {
+    const int id=position_driver_config::INITIAL_POSITION;
+    const std::string name=position_driver_config::ValidPosition(id)?position_driver_config::Position(id).name:"Current pose";
+    return name+" | X="+(position_driver_config::REFERENCE_X?DisplayWallInput(position_driver_config::INITIAL_WALL_X_MM):"keep")+
+        " Y="+(position_driver_config::REFERENCE_Y?DisplayWallInput(position_driver_config::INITIAL_WALL_Y_MM):"keep")+
+        " H="+(position_driver_config::REFERENCE_HEADING?DisplayWallInput(position_driver_config::INITIAL_HEADING_DEG):"keep");
+  }).WithPosition(5,2).WithSize(3,1);
+  tab.AddString("Navigation P8-r52",[this] {
     if (hardware_.HasDriveFault()) return hardware_.GetDriveStatus();
     if (autoLiftStartupActive_) return std::string("First Auto: calibrating lift / raising to clear sonar");
     if (!routineNotice_.empty()) return routineNotice_;
@@ -546,67 +564,14 @@ void RobotSubsystem::InitializeNavigationDashboard() {
       return positionStatus_;
     if (frc::RobotState::IsOperatorControl()) return std::string(teleopDrive_.GetStatus());
     return navigation_.HasReference()?navigation_.Status():navigation_.InitializationStatus();
-  }).WithPosition(0,1).WithSize(4,1);
-  for (int i=0;i<position_driver_config::POSITION_COUNT;++i) {
-    const auto pose=position_driver_config::Position(i);
-    const std::string label=std::string(pose.name)+" ("+DisplayNumber(pose.xMM,0)+","+
-        DisplayNumber(pose.yMM,0)+","+DisplayNumber(pose.headingDeg,0)+")";
-    if (i==navigation_config::STORAGE_LEFT) positionChooser_.SetDefaultOption(label,i);
-    else positionChooser_.AddOption(label,i);
-    if (i==navigation_config::START) startingAreaChooser_.SetDefaultOption(label,i);
-    else startingAreaChooser_.AddOption(label,i);
-  }
-  startingAreaChooser_.AddOption("Current pose / manual walls",position_driver_config::POSITION_COUNT);
-  tab.Add("Start near",startingAreaChooser_).WithWidget(frc::BuiltInWidgets::kComboBoxChooser)
-      .WithPosition(4,1).WithSize(3,1);
+  }).WithPosition(0,3).WithSize(5,1);
   initializePose_=tab.Add("Initialize",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
-      .WithPosition(7,1).WithSize(1,1).GetEntry();
-  tab.Add("Next position",positionChooser_).WithWidget(frc::BuiltInWidgets::kComboBoxChooser)
-      .WithPosition(0,2).WithSize(3,1);
-  addPosition_=tab.Add("Add",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
-      .WithPosition(3,2).WithSize(1,1).GetEntry();
-  undoPosition_=tab.Add("Undo",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
-      .WithPosition(4,2).WithSize(1,1).GetEntry();
-  clearPositions_=tab.Add("Clear",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
-      .WithPosition(5,2).WithSize(1,1).GetEntry();
-  goToGoal_=tab.Add("Run",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
-      .WithPosition(6,2).WithSize(1,1).GetEntry();
-  stopNavigation_=tab.Add("Stop",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
-      .WithPosition(7,2).WithSize(1,1).GetEntry();
-  pendingPositions_.assign(std::begin(position_driver_config::DEFAULT_ROUTE),std::end(position_driver_config::DEFAULT_ROUTE));
-  tab.AddString("Queued positions",[this] {
-    std::string list;
-    for (int id:pendingPositions_) {
-      if (!list.empty()) list+=" > ";
-      list+=position_driver_config::Position(id).name;
-    }
-    return list.empty()?std::string("Empty: Run uses Next position"):list;
-  }).WithPosition(0,3).WithSize(4,1);
-  initialX_=tab.Add("Wall X mm(-)",wpi::Twine("-")).WithWidget(frc::BuiltInWidgets::kTextView)
-      .WithPosition(4,3).WithSize(1,1).GetEntry();
-  initialY_=tab.Add("Wall Y mm(-)",wpi::Twine("-")).WithWidget(frc::BuiltInWidgets::kTextView)
       .WithPosition(5,3).WithSize(1,1).GetEntry();
-  initialHeading_=tab.Add("Start deg(-)",wpi::Twine("-")).WithWidget(frc::BuiltInWidgets::kTextView)
+  goToGoal_=tab.Add("Run",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
       .WithPosition(6,3).WithSize(1,1).GetEntry();
-  tapeAfterRoute_=tab.Add("Tape at end",position_driver_config::TAPE_AFTER_ROUTE_DEFAULT)
-      .WithWidget(frc::BuiltInWidgets::kToggleButton).WithPosition(7,3).WithSize(1,1).GetEntry();
-  UpdateStartingAreaSelection();
+  stopNavigation_=tab.Add("Stop",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
+      .WithPosition(7,3).WithSize(1,1).GetEntry();
   initializePose_.SetBoolean(false); goToGoal_.SetBoolean(false); stopNavigation_.SetBoolean(false);
-  addPosition_.SetBoolean(false); undoPosition_.SetBoolean(false); clearPositions_.SetBoolean(false);
-}
-void RobotSubsystem::EditPositionQueue() {
-  const bool clear=clearPositions_.GetBoolean(false),undo=undoPosition_.GetBoolean(false),add=addPosition_.GetBoolean(false);
-  if (clear) clearPositions_.SetBoolean(false);
-  if (undo) undoPosition_.SetBoolean(false);
-  if (add) addPosition_.SetBoolean(false);
-  if (clear) pendingPositions_.clear();
-  else if (undo && !pendingPositions_.empty()) pendingPositions_.pop_back();
-  else if (add) {
-    const int selected=positionChooser_.GetSelected();
-    if (position_driver_config::ValidPosition(selected) && pendingPositions_.size()<position_driver_config::MAX_ROUTE_POINTS)
-      pendingPositions_.push_back(selected);
-    else routineNotice_="Position queue full or no valid position selected";
-  }
 }
 bool RobotSubsystem::PositionDriverRunning() const {
   return positionStage_>=PositionStage::WaitingLift && positionStage_<=PositionStage::FinalReference;
@@ -624,12 +589,7 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start) {
     if (!autonomousSession_ || !frc::DriverStation::GetInstance().IsDSAttached()) {
       positionStatus_="Enable Autonomous before Run"; return;
     }
-    activePositions_=pendingPositions_;
-    if (activePositions_.empty()) activePositions_.push_back(positionChooser_.GetSelected());
-    for (int id:activePositions_) if (!position_driver_config::ValidPosition(id)) {
-      StopPositionDriver("Choose a valid named position"); return;
-    }
-    activeTapeAfter_=tapeAfterRoute_.GetBoolean(false); nextPosition_=0; activePosition_=-1;
+    nextPosition_=0; activePosition_=-1; // ROUTE and tape option come only from the compiled header.
     tapeSearch_=TapeSearchController{};
     tapeRoutine_.Abort(); navigationSelected_=true; routineNotice_.clear();
     hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
@@ -645,7 +605,7 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start) {
     if (navigation_.HasReference()) enter(PositionStage::Next,"Starting position sequence");
     else {
       UpdateNavigation(now,dt,true);
-      enter(PositionStage::InitialReference,"Initializing from selected area and wall fields");
+      enter(PositionStage::InitialReference,"Initializing from RobotConfig.h");
     }
   }
   if (positionStage_==PositionStage::InitialReference) {
@@ -655,20 +615,20 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start) {
     else return;
   }
   if (positionStage_==PositionStage::Next) {
-    if (nextPosition_>=activePositions_.size()) {
-      if (activeTapeAfter_) { tapeSearch_.Start(localization_.GetPose(),now); enter(PositionStage::Scan,"Searching robot-right for tape"); }
+    if (nextPosition_>=position_driver_config::ROUTE_COUNT) {
+      if (position_driver_config::TAPE_AFTER_ROUTE) { tapeSearch_.Start(localization_.GetPose(),now); enter(PositionStage::Scan,"Searching robot-right for tape"); }
       else enter(PositionStage::Complete,"Position sequence complete");
       return;
     }
     // Explicit guide positions are continuous pass-throughs; named task positions
     // are stops. The last guide, if no task follows, is itself a final stop.
     std::ostringstream guides; bool explicitGuides=false;
-    while (nextPosition_+1<activePositions_.size() && position_driver_config::PassThrough(activePositions_[nextPosition_])) {
-      const auto guide=position_driver_config::Position(activePositions_[nextPosition_++]);
+    while (nextPosition_+1<position_driver_config::ROUTE_COUNT && position_driver_config::PassThrough(position_driver_config::ROUTE[nextPosition_])) {
+      const auto guide=position_driver_config::Position(position_driver_config::ROUTE[nextPosition_++]);
       if (explicitGuides) guides<<';';
       guides<<guide.xMM<<','<<guide.yMM<<','<<guide.headingDeg; explicitGuides=true;
     }
-    activePosition_=activePositions_[nextPosition_++];
+    activePosition_=position_driver_config::ROUTE[nextPosition_++];
     const auto goal=position_driver_config::Position(activePosition_);
     const auto path=explicitGuides?guides.str():GoalNavigationRoutine::DefaultIntermediates(initializedSource_,activePosition_);
     if (!navigation_.StartGoal({goal.xMM,goal.yMM,robot_geometry::Radians(goal.headingDeg)},NavigationSample(now,dt),path)) {

@@ -126,7 +126,7 @@ void GoalNavigationRoutine::ConfirmReference() {
   if (!NeedsPoseReset()) return;
   controlPose_=requestedPose_; poseResetPending_=false; initialHeadingPending_=false;
   if (state_!=State::ReferenceReady) return;
-  referenced_=true; state_=State::Ready; status_="Referenced; choose positions, then Run";
+  referenced_=true; state_=State::Ready; status_="Referenced; Run the route configured in RobotConfig.h";
 }
 bool GoalNavigationRoutine::StartGoal(RobotPose goal,const NavigationInput& in,const std::string& intermediatePoses) {
   if (IsRunning()) return false;

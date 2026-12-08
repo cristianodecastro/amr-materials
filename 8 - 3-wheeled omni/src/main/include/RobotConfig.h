@@ -7,6 +7,7 @@
 // wheel_drive_config: PWM floor, output scaling and encoder fault thresholds.
 // heading_control_config: shared gyro controller and final heading tolerance.
 // navigation_config: transit/approach behavior, route smoothing and sensor blend.
+// position_driver_config: compiled route, initialization walls/heading, tape search.
 // yaw_stability_config: autonomous zero-motion heading stabilization.
 // position_control_config: shared final XY braking/settling/correction behavior.
 // tape_test_config: tape approach and scan settings.
@@ -254,7 +255,7 @@ static constexpr GoalPreset GOALS[GOAL_COUNT]={
     {"Delivery right",1700,400,90}, {"Delivery left",300,400,-0},
     {"Start",localization_config::START_X_MM,localization_config::START_Y_MM,localization_config::START_HEADING_DEG},
     {"ST1",500,1760,-90}};
-// Default WALL coordinates [X,Y], editable on Navigation. Sensor identity is
+// Default WALL coordinates [X,Y], editable here only. Sensor identity is
 // calculated from the current/requested heading, not a fixed area profile.
 static constexpr double STARTING_WALLS[GOAL_COUNT][2]={
     {2000,2000},{0,2000},{2000,0},{0,0},{0,arena_config::HORIZONTAL_WALL_SOUTH_Y_MM},{0,2000}};
@@ -285,21 +286,23 @@ static constexpr RoutePreset ROUTES[GOAL_COUNT][GOAL_COUNT]={
   { // from ST1: same left-side corridor as Storage left
     {{LEFT_GUIDE,RIGHT_GUIDE}}, {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,RIGHT_GUIDE}},
     {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,NO_GUIDE}}, {{NO_GUIDE,NO_GUIDE}}}};
-static constexpr double DEFAULT_GOAL_X_MM=GOALS[0].xMM,DEFAULT_GOAL_Y_MM=GOALS[0].yMM,DEFAULT_GOAL_HEADING_DEG=GOALS[0].headingDeg;
 }
 // Generic named-position driver and optional end-of-route tape search.
 namespace position_driver_config {
 // Clear the west end of the Y=1200 wall before going north with the front
 // manipulator pointing east. Select this instead of the redundant left guide.
 static constexpr navigation_config::GoalPreset WEST_CLEARANCE={"West clearance",300,900,-90};
-// This is the dashboard catalogue: every pose comes from the code above.
+// Code-only position catalogue. Shuffleboard displays it, never configures it.
 // Position IDs 0..GOAL_COUNT-1 are named stops; the last three are pass-through guides.
 static constexpr int LEFT_POSITION=navigation_config::GOAL_COUNT;
 static constexpr int RIGHT_POSITION=LEFT_POSITION+1,CLEARANCE_POSITION=LEFT_POSITION+2;
 static constexpr int POSITION_COUNT=navigation_config::GOAL_COUNT+3;
 static constexpr unsigned MAX_ROUTE_POINTS=32;
-static constexpr int DEFAULT_ROUTE[]={CLEARANCE_POSITION,navigation_config::STORAGE_LEFT,navigation_config::STORAGE_TAPE_1};
-static constexpr bool TAPE_AFTER_ROUTE_DEFAULT=false;
+// EDIT THE PATH HERE: use one or more IDs in travel order. Guide IDs pass
+// through continuously; named goals stop/reference. The final entry is a stop.
+static constexpr int ROUTE[]={CLEARANCE_POSITION,navigation_config::STORAGE_LEFT,navigation_config::STORAGE_TAPE_1};
+static constexpr unsigned ROUTE_COUNT=sizeof(ROUTE)/sizeof(ROUTE[0]);
+static constexpr bool TAPE_AFTER_ROUTE=false;
 inline constexpr bool ValidPosition(int id) { return id>=0 && id<POSITION_COUNT; }
 inline constexpr bool PassThrough(int id) { return id>=navigation_config::GOAL_COUNT && ValidPosition(id); }
 inline constexpr navigation_config::GoalPreset Position(int id) {
@@ -313,6 +316,28 @@ inline constexpr double WallX(int id) {
 }
 inline constexpr bool HasWallY(int id) { return id>=0 && id<navigation_config::GOAL_COUNT; }
 inline constexpr double WallY(int id) { return HasWallY(id)?navigation_config::STARTING_WALLS[id][1]:0; }
+// INITIALIZATION: select the approximate area (-1 = current/unnamed pose).
+// Wall values are obstacle coordinates, not robot-center coordinates. Disable
+// an axis flag to preserve that odometry axis (the former dashboard dash).
+static constexpr int INITIAL_POSITION=navigation_config::START;
+static constexpr bool REFERENCE_X=true,REFERENCE_Y=true,REFERENCE_HEADING=false;
+static constexpr double INITIAL_WALL_X_MM=ValidPosition(INITIAL_POSITION)?WallX(INITIAL_POSITION):0;
+static constexpr double INITIAL_WALL_Y_MM=ValidPosition(INITIAL_POSITION)?WallY(INITIAL_POSITION):0;
+// Enable REFERENCE_HEADING to assign this angle; false preserves gyro heading.
+static constexpr double INITIAL_HEADING_DEG=ValidPosition(INITIAL_POSITION)?Position(INITIAL_POSITION).headingDeg:0;
+inline constexpr bool ValidRoute() {
+  if (ROUTE_COUNT==0 || ROUTE_COUNT>MAX_ROUTE_POINTS) return false;
+  for (int id:ROUTE) if (!ValidPosition(id)) return false;
+  return true;
+}
+static_assert(ValidRoute(),"ROUTE must contain 1..MAX_ROUTE_POINTS valid code-defined position IDs");
+static_assert(INITIAL_POSITION==-1 || ValidPosition(INITIAL_POSITION),"INITIAL_POSITION must be a position ID or -1");
+static_assert(!REFERENCE_X || (INITIAL_WALL_X_MM>=0 && INITIAL_WALL_X_MM<=localization_config::ARENA_WIDTH_MM),
+              "Initial X wall must be inside the arena");
+static_assert(!REFERENCE_Y || (INITIAL_WALL_Y_MM>=0 && INITIAL_WALL_Y_MM<=localization_config::ARENA_HEIGHT_MM),
+              "Initial Y wall must be inside the arena");
+static_assert(!REFERENCE_HEADING || (INITIAL_HEADING_DEG>=-180 && INITIAL_HEADING_DEG<=180),
+              "Initial heading must be between -180 and 180 degrees");
 static constexpr double REFERENCE_SETTLE_S=0.25;
 static constexpr double SCAN_SPEED_MMPS=60,SCAN_ACCEL_MMPS2=80;
 static constexpr double SCAN_CROSS_KP=1.0,SCAN_CROSS_MAX_MMPS=30,SCAN_CROSS_DEADBAND_MM=10;

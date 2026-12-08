@@ -36,13 +36,13 @@ Autonomous now applies a bounded common scaling before the final floor. For exam
 
 There are no individual motor trims, early-wheel holds or extra wheel-output ramps. Chassis limits remain half the estimated no-load wheel speed, 90% maximum electrical output, 400 mm/s^2 translation acceleration, and 90 deg/s rotation with 45 deg/s^2 acceleration. Chassis braking still reaches a true zero, which bypasses the running-duty floor.
 
-## Four-tab dashboard and position driver (P8-r51)
+## Four-tab dashboard and position driver (P8-r52)
 
 Exactly four custom tabs are published, each within **8 columns x 4 rows**:
 
 | Tab | Purpose |
 | --- | --- |
-| Navigation | Pose/heading, M0/M1/M2 raw counts / measured mm/s / actual PWM, pose initialization, named-position queue |
+| Navigation | Separate X, Y and theta numeric displays; M0/M1/M2 raw counts / measured mm/s / actual PWM; compiled route/initialization displays; Initialize/Run/Stop |
 | Manipulator | Lift height/target/error/PWM, limits, calibration, height commands, both servo angles/enabled states |
 | Sensing | Sonar/IR distances and validity, front-reference clearance, IMU/odometry readiness, Cobra voltage/tape state, left/right tape tests |
 | Camera | Take photo, capture status, last still preview, filename, size, count |
@@ -53,15 +53,22 @@ Teleop is unchanged: center sticks to arm, left stick translates including diago
 
 ### Initialize the pose
 
-While Disabled, choose **Start near**. Dropdown labels show names and numerical poses from the code. The nominal area identifies the wall side, not measured robot X/Y. Named areas load default **Wall X mm(-)** / **Wall Y mm(-)** coordinates. Those are wall coordinates, not robot-center targets: X=0/2000 west/east, Y=0/2000 south/north; Y=1200 is the horizontal wall's south face.
+All navigation configuration now comes exclusively from **RobotConfig.h**, not dashboard values. There are no starting-area/destination dropdowns, editable wall/heading fields, queue-edit buttons or editable tape option. Navigation only publishes the settings and accepts **Initialize**, **Run** and **Stop** action requests. Editing a displayed telemetry value cannot change the path or pose reference. Manipulator height controls and standalone sensor/camera buttons retain their existing behavior.
 
-Set **Start deg(-)** and press **Initialize**. A numeric heading assigns an arena offset against the latest gyro on a normal update, without physical rotation or sample timing changes. A dash preserves the existing gyro-derived heading. A dash in either wall field independently preserves that X or Y axis. Requested axes use valid fresh stopped measurements, rotated sensor offsets and beams; ensure each beam sees the intended wall. Missing requested readings leave initialization pending. A named area never overwrites the heading input or substitutes nominal X/Y for measurements.
+Edit **position_driver_config** before building/deploying:
 
-For Start (1000,900,-90), enter -90 when physically facing east. Initialization is also allowed in enabled Autonomous once lift startup finishes. A completed reference survives Disable/enable. Selecting a different starting area while idle clears it, so initialize again after relocating. Returning to Start through navigation does not reset pose.
+- **INITIAL_POSITION** selects the approximate named area; use -1 for a current/unnamed pose. It identifies the wall side, not measured robot-center X/Y.
+- **REFERENCE_X** and **REFERENCE_Y** independently enable wall referencing. A false flag preserves that odometry axis, equivalent to the former dashboard dash.
+- **INITIAL_WALL_X_MM** and **INITIAL_WALL_Y_MM** are global wall coordinates. Defaults derive from the named area's wall presets. X=0/2000 west/east, Y=0/2000 south/north; Y=1200 is the horizontal wall's south face.
+- **REFERENCE_HEADING** is false by default, preserving the existing gyro-derived arena heading. Set it true to assign **INITIAL_HEADING_DEG**, which defaults to the configured area's heading. This establishes a gyro-relative arena offset on a normal update without physical rotation or sampling changes.
+
+While Disabled, press **Initialize** to apply these compiled settings. Requested axes use valid fresh stopped ranges and rotated sensor mounts/beams; ensure each sees the intended wall. Missing requested readings leave initialization pending. The nominal area's center is never substituted for unavailable measurements. **Code initialization - walls,heading** shows the actual compiled setup, including which axes/heading are kept.
+
+For Start (1000,900,-90), set REFERENCE_HEADING=true if you want Initialize to explicitly assign -90 while physically facing east. Initialization is also allowed in enabled Autonomous once lift startup finishes. A completed reference survives Disable/enable. After physically relocating, press Initialize again using the correct compiled settings. Returning to Start through navigation does not reset pose.
 
 ### Build and run a position queue
 
-All poses are edited in **src/main/include/RobotConfig.h**; dropdown names and coordinates come from those same constants.
+All poses are edited in **src/main/include/RobotConfig.h**. The read-only **Code route - name (X,Y,deg)** field displays the path's names and coordinates from those same constants.
 
 | Position | X mm | Y mm | Heading deg | Role |
 | --- | --- | --- | --- | --- |
@@ -75,17 +82,27 @@ All poses are edited in **src/main/include/RobotConfig.h**; dropdown names and c
 | Intermediate right | 1500 | 900 | -90 | Pass-through |
 | West clearance | 300 | 900 | -90 | Pass-through |
 
-Select **Next position**, then **Add**, repeating in travel order. **Undo** removes the last pending entry; **Clear** empties the list. **Queued positions** shows the order. For a single destination, Clear, select it and Run; an empty queue uses Next position. The maximum is 32 entries. Run in enabled Autonomous captures the queue and Tape at end toggle; later edits prepare the next run, without changing active targets. Repeated Run during travel does not restart it. Stop, Disable or mode change cancels the sequence without automatic resume.
+Edit **position_driver_config::ROUTE** to list one or more position IDs in travel order. For example:
 
-The default pending queue is **West clearance -> Storage left -> ST1**, configured by **position_driver_config::DEFAULT_ROUTE**. This replaces the special Storage test. Edit **GOALS**, **INTERMEDIATES** or **WEST_CLEARANCE** to change both control/display poses; **STARTING_WALLS** defines named wall defaults.
+```cpp
+static constexpr int ROUTE[]={
+    CLEARANCE_POSITION,
+    navigation_config::STORAGE_LEFT,
+    navigation_config::STORAGE_TAPE_1
+};
+```
 
-Named positions are precise stops followed by optional stopped references. Consecutive guide entries before a stop are combined as pass-throughs with relaxed 25 mm / 10 degree transit guidance. A guide chosen last becomes a final stop. If no explicit guides precede a named stop, the source/destination defaults from **navigation_config::ROUTES** apply. Start -> Storage left uses West clearance; Storage left -> ST1 is direct. Unknown named sources begin from current initialized odometry with the explicitly selected path. Place segments and turns for robot/manipulator clearance; no automatic obstacle planner is present.
+For one destination, use one ID, such as `{navigation_config::STORAGE_LEFT}`. Build and deploy after edits. Invalid IDs, an empty route, or more than MAX_ROUTE_POINTS=32 entries are rejected at compile time. Press **Run** in enabled Autonomous to execute the compiled list. Run does not read route values from NetworkTables. Repeated Run during travel does not restart it. Stop, Disable or a mode change cancels without automatic resume.
 
-Run automatically requests the selected-area initialization if no reference exists. Optional arrival references use fresh valid post-stop samples consistent with the configured walls and actual heading; missing axes retain odometry.
+The current compiled route is **West clearance -> Storage left -> ST1**. Edit **GOALS**, **INTERMEDIATES** or **WEST_CLEARANCE** to change both control/display poses; **STARTING_WALLS** defines named wall defaults. All route, pose and initialization changes require only this header; coordinate checks no longer hard-code the former Start/ST1 values in the test source.
+
+Named positions are precise stops followed by optional stopped references. Consecutive guide entries before a stop are combined as pass-throughs with relaxed 25 mm / 10 degree transit guidance. A guide chosen last becomes a final stop. If no explicit guides precede a named stop, the source/destination defaults from **navigation_config::ROUTES** apply. Start -> Storage left uses West clearance; Storage left -> ST1 is direct. Unknown named sources begin from current initialized odometry with the compiled path. Place segments and turns for robot/manipulator clearance; no automatic obstacle planner is present.
+
+Run automatically requests the compiled initialization if no reference exists. Optional arrival references use fresh valid post-stop samples consistent with the configured walls and actual heading; missing axes retain odometry. Current **X (mm)**, **Y (mm)** and **Theta (deg)** are separate numeric tiles, suitable for independent plots; X/Y show the sensor-assisted pose while driving/searching and global odometry otherwise. Theta keeps the north=0, CCW-positive arena convention. The layout remains within 8 columns x 4 rows.
 
 ### Tape tasks under Sensing
 
-**Tape at end** is off by default. When on, after the final pose/reference the position driver scans robot-right, holding its actual arrival heading and cross-track position. At ST1 heading -90 this is arena south/-Y. It stops on the first fresh valid black-tape reading on any enabled Cobra channel, takes an optional stopped reference and remains stopped. It does not center tape or pick up pieces.
+**position_driver_config::TAPE_AFTER_ROUTE** is false by default; change it in the header to enable the final tape search. **Tape at end** on Navigation is a read-only indicator. When enabled, after the final pose/reference the position driver scans robot-right, holding its actual arrival heading and cross-track position. At ST1 heading -90 this is arena south/-Y. It stops on the first fresh valid black-tape reading on any enabled Cobra channel, takes an optional stopped reference and remains stopped. It does not center tape or pick up pieces.
 
 Defaults in **position_driver_config**: 60 mm/s, 80 mm/s^2, 300 mm or 20 seconds of valid scanning, black threshold 0.55, CH0..CH3 mask 0xF. Invalid Cobra data commands zero and waits; it cannot declare success. There is no fixed ST1 X/heading in the search controller.
 
