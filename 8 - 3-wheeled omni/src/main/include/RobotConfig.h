@@ -9,14 +9,14 @@
 // configured pose, then use consistent readings. stop=false is a transit guide.
 namespace position_driver_config {
 static constexpr Waypoint START          ={"Start",             1000, 900,-90,true,    0,1200};
-static constexpr Waypoint STORAGE_LEFT   ={"Storage left",       300,1700,-90,true,    0,2000};
+static constexpr Waypoint STORAGE_LEFT   ={"Storage left",       270,1750,-90,true,    0,2000};
 static constexpr Waypoint STORAGE_RIGHT  ={"Storage right",     1700,1700, 90,true, 2000,2000};
 static constexpr Waypoint DELIVERY_LEFT  ={"Delivery left",      300, 400,  0,true,    0,   0};
 static constexpr Waypoint DELIVERY_RIGHT ={"Delivery right",    1700, 400, 90,true, 2000,   0};
 static constexpr Waypoint ST1            ={"ST1",                500,1760,-90,true,    0,2000};
 static constexpr Waypoint INTERMEDIATE_LEFT ={"Intermediate left", 500,900,-90,false};
 static constexpr Waypoint INTERMEDIATE_RIGHT={"Intermediate right",1500,900,-90,false};
-static constexpr Waypoint WEST_CLEARANCE ={"West clearance",     300, 900,-90,false,   0,  -1};
+static constexpr Waypoint WEST_CLEARANCE ={"West clearance",     270, 900,-90,false,   0,  -1};
 
 // Choose initial placement and the exact route. No hidden route generation.
 static constexpr Waypoint INITIAL_POSITION=START;
@@ -25,8 +25,7 @@ static constexpr Waypoint ROUTE[]={WEST_CLEARANCE,STORAGE_LEFT,ST1};
 static constexpr unsigned ROUTE_COUNT=sizeof(ROUTE)/sizeof(ROUTE[0]);
 static constexpr bool TAPE_AFTER_ROUTE=false;
 
-// Stationary reference / optional robot-right tape scan.
-static constexpr double REFERENCE_SETTLE_S=0.25;
+// Optional robot-right tape scan.
 static constexpr double SCAN_SPEED_MMPS=60,SCAN_ACCEL_MMPS2=80;
 static constexpr double SCAN_CROSS_KP=1,SCAN_CROSS_MAX_MMPS=30,SCAN_CROSS_DEADBAND_MM=10;
 static constexpr double SCAN_MAX_TRAVEL_MM=300,SCAN_TIMEOUT_S=20;
@@ -34,8 +33,15 @@ static constexpr double TAPE_BLACK_LEVEL=0.55;
 static constexpr unsigned TAPE_CHANNEL_MASK=0xF;
 }
 
+// Measured centre-to-outside distances, independent of wheel/sensor offsets.
+namespace robot_bounds_config {
+static constexpr double FRONT_MM=370,LEFT_MM=200,REAR_MM=200,RIGHT_MM=200;
+static constexpr double CLEARANCE_MM=30;
+}
+
 // Known wall used by range assistance; the centre square is only floor tape.
 namespace arena_config {
+// Controls range association only; the wall still constrains the footprint.
 static constexpr bool HORIZONTAL_WALL_REFERENCE_ENABLED=true;
 static constexpr double HORIZONTAL_WALL_MIN_X_MM=700,HORIZONTAL_WALL_MAX_X_MM=1300;
 static constexpr double HORIZONTAL_WALL_SOUTH_Y_MM=1200,HORIZONTAL_WALL_NORTH_Y_MM=1220;
@@ -223,7 +229,7 @@ static constexpr double YAW_RESPONSE_SETTLE_S=0.30;
 namespace navigation_config {
 // FINAL POSE
 static constexpr double POSITION_TOLERANCE_MM=10;
-static constexpr double FINAL_SETTLE_S=0.30,FINAL_APPROACH_DISTANCE_MM=200;
+static constexpr double FINAL_SETTLE_S=0.65,FINAL_APPROACH_DISTANCE_MM=200;
 // Only the heading tolerance tightens in the final window. Translation has the
 // same cap and acceleration, with a continuous physical stopping envelope.
 static constexpr double FINAL_BRAKE_RESPONSE_S=0.18;
@@ -250,7 +256,9 @@ static constexpr double MIN_SEGMENT_MM=1;
 static constexpr unsigned MAX_INTERMEDIATE_POINTS=32;
 // Conservative wall association and complementary XY correction, Auto only.
 static constexpr double WALL_MAX_INNOVATION_MM=100,WALL_BLEND=0.25,WALL_MAX_STEP_MM=5;
-static constexpr double WALL_HISTORY_S=0.5,REFERENCE_MIN_COMPONENT=0.70;
+static constexpr double WALL_HISTORY_S=0.6,REFERENCE_MIN_COMPONENT=0.95;
+// Three independent observations must agree before ranges steer the driving pose.
+static constexpr double WALL_SAMPLE_SPREAD_MM=20;
 }
 // Stop/settle XY controller retained for the tape approach. Navigation's
 // continuous final-leg tuning lives in navigation_config above.

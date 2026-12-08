@@ -319,6 +319,25 @@ constexpr bool ConfiguredRouteAndDetectionContract() {
 }
 static_assert(ConfiguredRouteAndDetectionContract(),"Code-defined waypoints/route are valid, and only valid normalized black samples detect tape");
 
+constexpr bool MeasuredFootprintAndLeftCorridorFit() {
+  const double eastHeading=-robot_geometry::PI/2;
+  if (std::fabs(navigation_detail::FootprintSupport(eastHeading,1,0)-robot_bounds_config::FRONT_MM)>1e-9 ||
+      std::fabs(navigation_detail::FootprintSupport(eastHeading,-1,0)-robot_bounds_config::REAR_MM)>1e-9 ||
+      std::fabs(navigation_detail::FootprintSupport(eastHeading,0,1)-robot_bounds_config::LEFT_MM)>1e-9 ||
+      std::fabs(navigation_detail::FootprintSupport(0,0,1)-robot_bounds_config::FRONT_MM)>1e-9) return false;
+  const auto clear=position_driver_config::WEST_CLEARANCE;
+  const auto storage=position_driver_config::STORAGE_LEFT;
+  for (double yawError:{-10.0,0.0,10.0}) {
+    const double angle=(clear.headingDeg+yawError)*robot_geometry::PI/180;
+    if (clear.xMM-navigation_detail::FootprintSupport(angle,-1,0)<robot_bounds_config::CLEARANCE_MM ||
+        clear.xMM+navigation_detail::FootprintSupport(angle,1,0)+robot_bounds_config::CLEARANCE_MM>
+            arena_config::HORIZONTAL_WALL_MIN_X_MM) return false;
+  }
+  return storage.xMM-navigation_detail::FootprintSupport(eastHeading,-1,0)>=robot_bounds_config::CLEARANCE_MM &&
+      localization_config::ARENA_HEIGHT_MM-storage.yMM-navigation_detail::FootprintSupport(eastHeading,0,1)>=robot_bounds_config::CLEARANCE_MM;
+}
+static_assert(MeasuredFootprintAndLeftCorridorFit(),"Measured footprint fits west clearance at +/-10 degrees and the closer storage pose");
+
 constexpr bool AutonomousNeutralWheelDoesNotCauseSteering() {
   double forward[3]={0.02,0.0002,-0.02};
   motor_output::PrepareAutonomousVector(forward,0.9);

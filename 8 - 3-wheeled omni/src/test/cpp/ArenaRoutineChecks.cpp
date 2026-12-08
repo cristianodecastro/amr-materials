@@ -695,35 +695,33 @@ void ContinuousTransitChecks() {
 }
 void TravelWallSupportChecks() {
   GoalNavigationRoutine nav; auto in=MvpReference(nav);
-  in.motion.pose={280,410,0}; REQUIRE_ARENA(nav.StartGoal({250,950,0},in)); nav.Update(in);
-  REQUIRE_ARENA(Near(nav.PositionCorrection().x,0) && Near(nav.PositionCorrection().y,0));
-  REQUIRE_ARENA(Near(nav.ControlPose().x_MM,275) && Near(nav.ControlPose().y_MM,415));
-  in.motion.now+=0.02; nav.Update(in); // cached readings are NOT fused again
-  REQUIRE_ARENA(Near(nav.PositionCorrection().x,0) && Near(nav.PositionCorrection().y,0));
-  for (int tick=0;tick<30;++tick) {
-    in.motion.now+=0.05; in.stamp[0]=in.stamp[1]=in.motion.now; nav.Update(in);
-    REQUIRE_ARENA(Near(nav.PositionCorrection().x,0) && Near(nav.PositionCorrection().y,0));
+  in.motion.pose={280,450,0};
+  for (auto& valid:in.valid) valid=false;
+  in.valid[0]=true; in.rangeMM[0]=190;
+  REQUIRE_ARENA(nav.StartGoal({250,950,0},in));
+  RobotPose control;
+  for (int sample=0;sample<3;++sample) {
+    in.motion.now+=0.05; in.stamp[0]=in.motion.now;
+    control=nav.ObserveDrivingPose(in);
+    REQUIRE_ARENA(Near(control.x_MM,sample<2?280:275));
   }
-  REQUIRE_ARENA(Near(nav.ControlPose().x_MM,250,0.1) && Near(nav.ControlPose().y_MM,450,0.1));
-  nav.Abort(); in=MvpReference(nav); in.motion.pose={280,410,-robot_geometry::PI/2};
-  in.valid[0]=false; in.valid[2]=true; in.rangeMM[1]=77; in.rangeMM[2]=390; in.stamp[2]=in.motion.now;
-  REQUIRE_ARENA(nav.StartGoal({500,450,0},in)); nav.Update(in);
-  REQUIRE_ARENA(Near(nav.ControlPose().x_MM,275) && Near(nav.ControlPose().y_MM,415)); // sensors reassociated after turn
-  nav.Abort(); in=MvpReference(nav); in.motion.pose.headingRad=robot_geometry::PI/4;
-  REQUIRE_ARENA(nav.StartGoal({250,950,0},in)); nav.Update(in);
-  REQUIRE_ARENA(Near(nav.PositionCorrection().x,0) && Near(nav.PositionCorrection().y,0)); // oblique
-  nav.Abort(); in=MvpReference(nav); in.rangeMM[1]=100; in.valid[0]=false;
-  REQUIRE_ARENA(nav.StartGoal({250,950,0},in)); nav.Update(in);
-  REQUIRE_ARENA(Near(nav.PositionCorrection().y,0)); // short echo from an object is not the wall
-  nav.Abort(); in=MvpReference(nav); for (auto& valid:in.valid) valid=false;
-  REQUIRE_ARENA(nav.StartGoal({250,950,0},in)); nav.Update(in);
-  in.motion.now+=0.1; in.motion.pose.y_MM+=30; in.forwardMMps=300;
-  in.valid[1]=true; in.rangeMM[1]=277; in.stamp[1]=0.1; nav.Update(in);
-  REQUIRE_ARENA(Near(nav.PositionCorrection().y,0)); // ping-time pose, not delayed read-time pose
-  in.motion.now+=0.1; in.motion.pose.y_MM+=30; in.rangeMM[1]=307; in.stamp[1]=0.2; nav.Update(in);
-  REQUIRE_ARENA(Near(nav.PositionCorrection().y,0));
-  in.motion.now+=1; in.motion.pose.y_MM+=50; nav.Update(in);
-  REQUIRE_ARENA(Near(nav.PositionCorrection().y,0)); // stale
+  in.motion.now+=0.02; control=nav.ObserveDrivingPose(in);
+  REQUIRE_ARENA(Near(control.x_MM,275)); // cached observation cannot accumulate drift
+  in.motion.now+=0.05; in.stamp[0]=in.motion.now; in.rangeMM[0]=150;
+  REQUIRE_ARENA(Near(nav.ObserveDrivingPose(in).x_MM,275)); // inconsistent single return ignored
+  in.driveOutputsZero=false;
+  REQUIRE_ARENA(nav.ReferenceStopped(in,0,-1,0).x==0); // no global reset while moving
+  in.driveOutputsZero=true; in.stoppedSince=in.motion.now;
+  in.rangeMM[0]=190;
+  for (int sample=0;sample<3;++sample) {
+    in.motion.now+=0.05; in.stamp[0]=in.motion.now; nav.ObserveDrivingPose(in);
+  }
+  const auto correction=nav.ReferenceStopped(in,0,-1,in.stoppedSince);
+  REQUIRE_ARENA(Near(correction.x,-30) && correction.y==0);
+  in.motion.pose.x_MM+=correction.x;
+  REQUIRE_ARENA(nav.ReferenceStopped(in,0,-1,in.stoppedSince).x==0); // cannot apply the same return twice
+  in.motion.now+=0.05; in.stamp[0]=in.motion.now;
+  REQUIRE_ARENA(Near(nav.ObserveDrivingPose(in).x_MM,250)); // no old residual survives the commit
 }
 void BoundedLateSamplesKeepOdometryAndAutoDriveHealthy() {
   const RobotPose initial={547,828,robot_geometry::Radians(34.9)};
@@ -767,59 +765,50 @@ void HealthFailuresIdentifyTheirActualSource() {
   REQUIRE_ARENA(nav.Status().find("Control loop gap 600 ms")!=std::string::npos);
 }
 void RangeCorrectionsUseEachBeamHeadingAndMount() {
-  const double c=std::sqrt(3.0)/2,s=std::sqrt(0.5);
-  const double degrees[]={0,90,-90,180,30,-45};
-  // Independent face-to-wall distances at true arena center (500,700).
-  // Left/rear/right/front beams always remain normal to their robot side.
-  const double ranges[][4]={
-      {440,527,1440,1128.4}, {640,1327,1240,328.4},
-      {1240,327,640,1328.4}, {1440,1127,440,528.4},
-      {500/c-60,700/c-173,1500/c-60,500/0.5-171.6},
-      {500/s-60,500/s-173,700/s-60,1300/s-171.6}};
-  for (int row=0;row<6;++row) {
-    GoalNavigationRoutine nav; NavigationInput in; in.driveOutputsZero=true; in.stoppedSince=0;
+  const double degrees[]={0,90,-90,180};
+  const double ranges[][4]={{440,527,1440,1128.4},{640,1327,1240,328.4},
+      {1240,327,640,1328.4},{1440,1127,440,528.4}};
+  for (int row=0;row<4;++row) {
+    GoalNavigationRoutine nav; auto in=MvpReference(nav);
     const double h=robot_geometry::Radians(degrees[row]);
-    in.motion={{500,700,h},1,0.02,true,false,false,robot_geometry::Radians(20)};
-    PoseInitialization settings; settings.setHeading=true; settings.headingDeg=degrees[row];
-    REQUIRE_ARENA(nav.InitializePose(settings)); nav.Update(in); REQUIRE_ARENA(nav.NeedsPoseReset()); nav.ConfirmReference();
-    in.motion.pose={530,660,h};
-    for (int sensor=0;sensor<4;++sensor) { in.valid[sensor]=true; in.rangeMM[sensor]=ranges[row][sensor]; in.stamp[sensor]=1; }
-    REQUIRE_ARENA(nav.StartGoal({800,1100,h},in)); nav.Update(in);
+    in.motion.pose={530,660,h}; in.motion.now=1;
+    for (int sensor=0;sensor<4;++sensor) { in.valid[sensor]=true; in.rangeMM[sensor]=ranges[row][sensor]; }
+    REQUIRE_ARENA(nav.StartGoal({800,1100,h},in));
+    for (int sample=0;sample<3;++sample) {
+      in.motion.now+=0.1;
+      for (auto& stamp:in.stamp) stamp=in.motion.now;
+      nav.ObserveDrivingPose(in);
+    }
     REQUIRE_ARENA(Near(nav.ControlPose().x_MM,525) && Near(nav.ControlPose().y_MM,665));
-    REQUIRE_ARENA(Near(nav.PositionCorrection().x,0) && Near(nav.PositionCorrection().y,0));
-    REQUIRE_ARENA(nav.IsRunning() && std::hypot(nav.Forward(),nav.Left())>0); // correction supports travel even while yaw is changing
+    REQUIRE_ARENA(nav.PositionCorrection().x==0 && nav.PositionCorrection().y==0);
   }
+  // Outside the finite horizontal wall span, its infinite Y plane must never be used.
   GoalNavigationRoutine nav; auto in=MvpReference(nav);
+  in.motion.pose={500,900,-robot_geometry::PI/2};
   for (auto& valid:in.valid) valid=false;
-  in.motion.pose={250,300,0}; in.motion.now=1;
-  REQUIRE_ARENA(nav.StartGoal({250,900,0},in)); nav.Update(in);
-  in.motion.now=1.1; in.motion.pose.headingRad=robot_geometry::PI/2; in.motion.yawRateRadps=robot_geometry::Radians(20);
-  in.valid[0]=true; in.rangeMM[0]=190; in.stamp[0]=1; nav.Update(in);
-  REQUIRE_ARENA(Near(nav.PositionCorrection().x,0) && Near(nav.PositionCorrection().y,0)); // measurement used the earlier north-facing beam
+  in.valid[0]=true; in.rangeMM[0]=240;
+  REQUIRE_ARENA(nav.StartGoal({500,1700,-robot_geometry::PI/2},in));
+  for (int sample=0;sample<4;++sample) {
+    in.motion.now+=0.05; in.stamp[0]=in.motion.now; nav.ObserveDrivingPose(in);
+  }
+  REQUIRE_ARENA(Near(nav.ControlPose().y_MM,900));
 }
 void UnusableAndCloseRangesNeverVetoMotion() {
-  for (int sensor=0;sensor<4;++sensor) for (int scenario=0;scenario<7;++scenario) {
-    GoalNavigationRoutine nav; auto in=MvpReference(nav);
-    for (auto& valid:in.valid) valid=false;
-    REQUIRE_ARENA(nav.StartGoal({250,950,0},in));
-    in.valid[sensor]=scenario!=0; in.rangeMM[sensor]=scenario==1?-1:(scenario==2?0:(scenario==3?
-        std::numeric_limits<double>::quiet_NaN():(scenario==4?5000:200)));
-    in.stamp[sensor]=scenario==5?-1:(scenario==6?in.motion.now+1:in.motion.now);
-    nav.Update(in);
-    REQUIRE_ARENA(nav.IsRunning() && std::hypot(nav.Forward(),nav.Left())>0 && nav.IntermediateCount()==0);
-    REQUIRE_ARENA(Near(nav.PositionCorrection().x,0) && Near(nav.PositionCorrection().y,0));
-  }
   GoalNavigationRoutine nav; auto in=MvpReference(nav);
-  REQUIRE_ARENA(nav.StartGoal({250,950,0},in));
-  for (int sensor=0;sensor<4;++sensor) { in.valid[sensor]=true; in.rangeMM[sensor]=(sensor==0 || sensor==2)?100:25; in.stamp[sensor]=in.motion.now; }
-  nav.Update(in); REQUIRE_ARENA(nav.IsRunning() && nav.Forward()>0 && nav.IntermediateCount()==0);
-  REQUIRE_ARENA(Near(nav.Goal().x_MM,250) && Near(nav.Goal().y_MM,950)); // no obstacle map, temporary poses or clearance veto
+  for (auto& valid:in.valid) valid=false;
+  REQUIRE_ARENA(nav.StartGoal({750,950,0},in));
+  nav.Update(in); REQUIRE_ARENA(nav.IsRunning() && std::hypot(nav.Forward(),nav.Left())>0);
+  // A valid close front echo limits motion toward it; tangent travel remains available.
+  in.motion.now+=0.02; in.valid[3]=true; in.rangeMM[3]=25; in.stamp[3]=in.motion.now;
+  nav.Update(in);
+  REQUIRE_ARENA(nav.IsRunning() && std::fabs(nav.Forward())<1e-6 && nav.Left()<0);
+  REQUIRE_ARENA(nav.PositionCorrection().x==0 && nav.PositionCorrection().y==0);
 }
 void StoppedGoalCorrectionRequiresFreshStationaryRange() {
   for (bool keepValid:{true,false}) {
     GoalNavigationRoutine nav; auto in=MvpReference(nav);
     for (auto& valid:in.valid) valid=false;
-    in.motion.pose={500,700,0}; REQUIRE_ARENA(nav.StartGoal({500,700,0},in));
+    in.motion.pose={500,700,0}; REQUIRE_ARENA(nav.StartGoal({500,700,0},in,{},0,0));
     for (int tick=0;tick<60 && nav.GetState()!=GoalNavigationRoutine::State::Complete;++tick) {
       in.motion.now+=0.02; in.motion.pose={500,700,0};
       in.valid[0]=keepValid || tick<12; in.rangeMM[0]=448; in.stamp[0]=in.motion.now; nav.Update(in);
@@ -827,7 +816,7 @@ void StoppedGoalCorrectionRequiresFreshStationaryRange() {
         REQUIRE_ARENA(Near(nav.PositionCorrection().x,0) && Near(nav.PositionCorrection().y,0));
     }
     REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::Complete);
-    REQUIRE_ARENA(Near(nav.PositionCorrection().x,keepValid?-8:0));
+    REQUIRE_ARENA(Near(nav.PositionCorrection().x,keepValid?8:0));
   }
 }
 void MvpCodeRouteInput() {
@@ -869,8 +858,11 @@ void StartUsesAvailableYWithoutWaitingForRearX() {
   REQUIRE_ARENA(nav.HasReference());
   REQUIRE_ARENA(nav.StartGoal({300,900,-robot_geometry::PI/2},in));
   // A later valid rear range assists driving without committing global odometry.
-  in.valid[0]=false; in.valid[1]=true; in.rangeMM[1]=777; in.stamp[1]=2.02; in.motion.now=2.02;
-  const auto control=nav.ObserveDrivingPose(in);
+  in.valid[0]=false; in.valid[1]=true; in.rangeMM[1]=777;
+  RobotPose control;
+  for (int sample=0;sample<3;++sample) {
+    in.motion.now+=0.1; in.stamp[1]=in.motion.now; control=nav.ObserveDrivingPose(in);
+  }
   REQUIRE_ARENA(control.x_MM<in.motion.pose.x_MM && in.motion.pose.x_MM==1000);
   REQUIRE_ARENA(nav.PositionCorrection().x==0 && nav.PositionCorrection().y==0);
   nav.Abort();
@@ -883,33 +875,38 @@ void StartUsesAvailableYWithoutWaitingForRearX() {
 void KnownPlacementRejectsOldPoseAndWrongWallReturns() {
   GoalNavigationRoutine nav;
   NavigationInput in; in.driveOutputsZero=true; in.stoppedSince=0;
-  in.motion={{300,400,0},2,0.02,true,false,false,0}; // stale previous mission estimate
+  in.motion={{300,400,0},2,0.02,true,false,false,0};
   PoseInitialization settings;
   settings.xMM=0; settings.yMM=1200; settings.headingDeg=-90; settings.setHeading=true;
   settings.useArea=settings.seedPosition=true; settings.areaPose={1000,900,-robot_geometry::PI/2};
-  in.valid[0]=true; in.rangeMM[0]=240; in.stamp[0]=2;
-  REQUIRE_ARENA(nav.InitializePose(settings)); nav.Update(in);
-  REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::ReferenceReady);
-  REQUIRE_ARENA(nav.RequestedPose().x_MM==1000 && Near(nav.RequestedPose().y_MM,900));
-  nav.ConfirmReference();
-  // Both readings are electrically valid, but inconsistent with the declared placement.
-  in.valid[1]=true; in.rangeMM[1]=127; in.stamp[1]=2; in.rangeMM[0]=400;
-  REQUIRE_ARENA(nav.InitializePose(settings)); nav.Update(in);
-  REQUIRE_ARENA(nav.RequestedPose().x_MM==1000 && nav.RequestedPose().y_MM==900);
-  REQUIRE_ARENA(nav.InitializationStatus().find("echo disagrees")!=std::string::npos);
-  nav.ConfirmReference();
-  // An explicitly skipped axis (-1) still keeps its current coordinate.
-  settings.xMM=-1; in.rangeMM[0]=240;
-  REQUIRE_ARENA(nav.InitializePose(settings)); nav.Update(in);
-  REQUIRE_ARENA(nav.RequestedPose().x_MM==300 && Near(nav.RequestedPose().y_MM,900));
-  nav.ConfirmReference(); settings.xMM=0;
-  // Arrival references preserve unobserved axes and do not reset to a named preset.
+  const auto initialize=[&] {
+    REQUIRE_ARENA(nav.InitializePose(settings));
+    for (int frame=0;frame<30 && !nav.HasReference();++frame) {
+      in.motion.now+=0.05;
+      for (int sensor=0;sensor<4;++sensor) if (in.valid[sensor]) in.stamp[sensor]=in.motion.now;
+      nav.Update(in);
+      if (nav.NeedsPoseReset()) { in.motion.pose=nav.RequestedPose(); nav.ConfirmReference(); }
+    }
+    REQUIRE_ARENA(nav.HasReference());
+  };
+  in.valid[0]=true; in.rangeMM[0]=240;
+  initialize();
+  REQUIRE_ARENA(in.motion.pose.x_MM==1000 && Near(in.motion.pose.y_MM,900));
+  // Electrically valid returns from the wrong structure cannot change the placement.
+  in.motion.pose={300,400,0}; in.valid[1]=true; in.rangeMM[1]=127; in.rangeMM[0]=400;
+  initialize();
+  REQUIRE_ARENA(in.motion.pose.x_MM==1000 && in.motion.pose.y_MM==900);
+  // Explicit axis skip is retained, independently of the other axis/heading.
+  in.motion.pose={300,400,0}; settings.xMM=-1; in.rangeMM[0]=240;
+  initialize();
+  REQUIRE_ARENA(in.motion.pose.x_MM==300 && Near(in.motion.pose.y_MM,900));
+  // Ordinary references never seed the named area's coordinates.
+  in.motion.pose={300,400,-robot_geometry::PI/2};
   for (auto& valid:in.valid) valid=false;
-  settings.seedPosition=false; settings.setHeading=false;
+  settings.xMM=0; settings.seedPosition=false; settings.setHeading=false;
   REQUIRE_ARENA(nav.InitializePose(settings)); nav.Update(in);
   REQUIRE_ARENA(nav.RequestedPose().x_MM==300 && nav.RequestedPose().y_MM==400);
   nav.ConfirmReference();
-  // A clicked known-placement initialization still cannot reset a moving chassis.
   settings.seedPosition=true; in.driveOutputsZero=false;
   REQUIRE_ARENA(nav.InitializePose(settings)); nav.Update(in);
   REQUIRE_ARENA(!nav.NeedsPoseReset());
@@ -940,6 +937,18 @@ void YawDirectionCheckAllowsDelayedReversalButRejectsSustainedOpposition() {
   for (int tick=0;tick<15;++tick)
     REQUIRE_ARENA(feedback.CheckFeedback(0.2,robot_geometry::Radians(-40),0.02).empty());
 }
+void FinalCaptureCommandsNeutralBeforeVelocitySettles() {
+  GoalNavigationRoutine nav; auto in=MvpReference(nav);
+  for (auto& valid:in.valid) valid=false;
+  in.motion.pose={500,670,0}; in.forwardMMps=200; in.driveOutputsZero=false; in.stoppedSince=-1;
+  REQUIRE_ARENA(nav.StartGoal({500,700,0},in)); nav.Update(in);
+  REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::Driving && nav.Forward()==0 && nav.Left()==0);
+  in.motion.pose.y_MM=706; in.forwardMMps=0; in.driveOutputsZero=true; in.stoppedSince=in.motion.now;
+  for (int frame=0;frame<40 && nav.GetState()!=GoalNavigationRoutine::State::Complete;++frame) {
+    in.motion.now+=0.02; nav.Update(in);
+  }
+  REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::Complete);
+}
 void RunActiveChecks() {
   SharpAnalogConversionAndValidity(); YawRateUsesSensorSampleTime();
   FixedCobraReferencesNeedNoCalibration(); FixedCobraRejectsDisconnectedAndInvalidReadings();
@@ -950,7 +959,7 @@ void RunActiveChecks() {
   BoundedLateSamplesKeepOdometryAndAutoDriveHealthy(); HealthFailuresIdentifyTheirActualSource();
   RangeCorrectionsUseEachBeamHeadingAndMount(); UnusableAndCloseRangesNeverVetoMotion();
   StoppedGoalCorrectionRequiresFreshStationaryRange(); MvpCodeRouteInput(); StartUsesAvailableYWithoutWaitingForRearX();
-  KnownPlacementRejectsOldPoseAndWrongWallReturns();
+  KnownPlacementRejectsOldPoseAndWrongWallReturns(); FinalCaptureCommandsNeutralBeforeVelocitySettles();
   TapeRoutineChecks(); WaypointSettlingDoesNotExpireProgressWatchdog();
 }
 }

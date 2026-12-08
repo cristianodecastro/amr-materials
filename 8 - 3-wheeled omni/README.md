@@ -38,7 +38,7 @@ Before this Auto-only scaling, wheel requests below **AUTO_NEUTRAL_WHEEL_RATIO=0
 
 There are no individual motor trims, early-wheel holds or extra wheel-output ramps. Chassis limits remain half the estimated no-load wheel speed, 90% maximum electrical output, 400 mm/s^2 translation acceleration, and 90 deg/s rotation with 45 deg/s^2 acceleration. Chassis braking still reaches a true zero, which bypasses the running-duty floor.
 
-## Four-tab dashboard and position driver (P8-r54)
+## Four-tab dashboard and position driver (P8-r55)
 
 Exactly four custom tabs are published, each within **8 columns x 4 rows**:
 
@@ -81,7 +81,7 @@ At Start the robot faces east/-90 degrees. The **left IR observes the horizontal
 
 Press **Initialize** while Disabled, or use Run in enabled Autonomous. The robot still must be measured stopped before any global reference: zero chassis PWM, stationary encoder translation and gyro yaw, with fresh readings acquired after the stop.
 
-Every available requested axis is corrected independently. If rear sonar is invalid or stale, explicit initialization uses the configured X baseline, a usable left IR can still refine Y, and initialization completes. If every range is unusable, it uses the configured placement without claiming a sensor correction. For example, status can show **X preset (rear sonar unavailable); Y sensed (left IR)**. A return must also agree with the declared placement within **navigation_config::WALL_MAX_INNOVATION_MM=100**. In-range returns from an internal divider/object cannot move the initial pose far from Start. Disagreement keeps the preset and reports **echo disagrees**, without blocking travel. Ordinary non-seeding references still keep their unobserved coordinates unchanged.
+Every requested axis is handled independently. Explicit initialization first installs the configured placement, then collects optional readings for **0.65 seconds** while stopped. A correction requires three fresh, consistent observations of the requested wall, agreeing with the placement within **navigation_config::WALL_MAX_INNOVATION_MM=100**. If rear sonar is invalid or stale, the configured X baseline remains; a usable left IR can still refine Y. Missing or inconsistent ranges do not extend this collection window or block travel. A wall coordinate of -1 keeps that axis unchanged, including during the initial placement reset. Ordinary non-seeding references also keep their unobserved coordinates unchanged.
 
 Valid rear-sonar samples acquired later continue to assist the driving pose as the robot approaches a wall. This assistance remains bounded and checked against known wall geometry, with the actual acquisition heading and sensor mount taken into account. It does not commit global odometry during motion. Global range corrections remain limited to stopped reference/arrival phases.
 
@@ -96,13 +96,33 @@ Inside **position_driver_config**, the current route is:
     static constexpr Waypoint ROUTE[]={WEST_CLEARANCE,STORAGE_LEFT,ST1};
     static constexpr bool TAPE_AFTER_ROUTE=false;
 
-Change waypoint rows to edit numerical coordinates. Add, remove or reorder waypoint names in ROUTE to change the path. For one destination, use a single entry such as ROUTE[]={STORAGE_LEFT}. There is no hidden route generation: include all guides needed for clearance. For example, a cross-court transfer can explicitly use INTERMEDIATE_LEFT, INTERMEDIATE_RIGHT, DELIVERY_RIGHT. Build and deploy after edits.
+Change waypoint rows to edit numerical coordinates. Add, remove or reorder waypoint names in ROUTE to change the path. For one destination, use a single entry such as ROUTE[]={STORAGE_LEFT}. There is no hidden route generation: include all guides needed for clearance. For example, a cross-court transfer can explicitly use INTERMEDIATE_LEFT, INTERMEDIATE_RIGHT, DELIVERY_RIGHT. Build and deploy after edits. Navigation status displays the current guide's name and coordinates, advancing to the destination when that leg begins.
 
 A stop=false point becomes a continuous guide before the next stop=true point, using relaxed 25 mm / 10 degree transit guidance. The last route point is always treated as the final stop, even when its stop flag is false. Named stops use 10 mm / 1 degree with simultaneous XY/rotation and optional stopped references. The route must contain 1..32 finite in-arena points; compile-time validation lives with the navigation controller rather than filling the configuration header with lookup functions.
 
 Navigation remains display-only for configuration. **Initialize / Run / Stop** are its only action inputs. The displayed route includes code-defined names and poses. Current **X (mm)**, **Y (mm)** and **Theta (deg)** remain separate numeric fields, with motor counts/speed/PWM retained. The four custom tabs and compact 8 x 4 layout are unchanged.
 
 Run while Autonomous is enabled executes the compiled route, automatically applying initialization first if needed. Run during first-enable lift startup remains queued until calibration and sonar clearance finish. Repeated Run while travelling does not restart it. Stop, Disable or mode change cancels without automatic resume. Manipulator, Sensing and Camera buttons retain their existing scope.
+
+### Measured body bounds and the left corridor (P8-r55)
+
+**robot_bounds_config** contains measured centre-to-outside distances: **front 370 mm, left 200 mm, rear 200 mm, right 200 mm**. They are distinct from wheel-centre radius and sensor-face offsets. The initial clearance allowance is **30 mm** and is editable beside those dimensions.
+
+| Point | Pose X,Y,heading | Nominal body-to-wall gaps at -90 degrees |
+| --- | --- | --- |
+| West clearance | (270,900,-90) | 70 mm to west wall; front tip 60 mm west of horizontal-wall end |
+| Storage left | (270,1750,-90) | 70 mm to west wall and 50 mm to north wall |
+| ST1 | (500,1760,-90), retained | 40 mm to north wall |
+
+At Storage left, an unobstructed **rear sonar should read approximately 97 mm** (270-173), and **left IR approximately 190 mm** (2000-1750-60). At West clearance the left beam passes outside the horizontal wall's finite span; the outer north wall is beyond the IR's rated/configured range. An invalid left IR there is not a motion failure.
+
+Every navigation update projects the asymmetric footprint using the gyro-relative heading. Approach speed is limited against the outer walls, the finite horizontal wall, and fresh valid sensor returns. The controller restricts the velocity component toward an obstacle while retaining tangent travel. At the wall end, it keeps moving along the clearance leg until the whole front overhang has room. Combined translation/rotation is retained; a short lookahead also limits a turn that would swing the longer front into a known wall.
+
+For clearance, a conservative envelope covers both the smoothly corrected driving pose and the direct stable wall observations. This avoids relying on the slower bias filter alone while approaching a wall.
+
+The corner-speed calculation is changed: a 90-degree corner now uses the existing **120 mm/s pass-speed setting**, rather than approximately 247 mm/s. Straight segments retain their 350 mm/s cap. A nearby footprint clearance also enables heading correction above 10 degrees rather than the usual 12, releasing at the usual 6 degrees; final heading tolerance remains 1 degree.
+
+These are command-side clearance/braking limits, not a physical collision-free guarantee or a simulated robot model. The 15% active PWM floor is retained, and real slip, coast response and distance calibration still need on-robot evaluation.
 
 ### Tape tasks under Sensing
 
@@ -128,7 +148,7 @@ Navigation does not operate the servos or pick up pieces. Normal lift/XY tasks m
 
 Sonars use FlexDIO 2/3 front and 0/1 rear, even trigger/odd echo. IR uses Analog In 0 left and 1 right, retaining the Sharp x2 conversion and 60 mm offsets. Front sonar offset is 171.6 mm; rear 173 mm. Cobra analog J1 remains on I2C, CH0 leftmost through CH3 rightmost, with the supplied fixed white/black calibration.
 
-Fresh valid ranges assist a separate driving pose while moving. Global odometry references require zero chassis PWM, encoder body speed <=8 mm/s and gyro yaw <=0.5 deg/s. Optional stopped arrival references wait 0.25 seconds and accept post-stop/post-stage samples. Unobserved arrival axes preserve odometry; explicit initialization uses its configured baseline for requested axes. No sensor-required travel veto is added.
+Three consistent independent range observations assist a separate driving pose while moving. Global references require zero chassis PWM, encoder body speed <=8 mm/s and gyro yaw <=0.5 deg/s. Named arrivals use a 0.65-second stopped observation window and commit only eligible post-stop samples. Missing ranges do not block the route. Explicit known-placement initialization and its -1 axis-skip behavior are retained.
 
 Camera acquisition remains on demand. Take photo opens USB only for capture, closes it before PNG encoding and holds the last still preview at 1 fps without new USB acquisition. Images retain their 180-degree correction and save to /home/pi/SkillsChallenge/captures; copy them to C:\Users\LENOVO\Pictures\CameraServer on the PC. Photos never enable motion.
 
@@ -138,7 +158,9 @@ Final named stops use 10 mm / 1 degree and a stationary settle. Guides use relax
 
 During transit, heading correction starts above **12 degrees** of error and releases near **6 degrees**. The yaw cap is **120 deg/s throughout Navigation** (previously 90), and heading gain is **1.0** (previously 0.8), for faster goal rotation. Teleop retains 90 deg/s and tape retains its own limit. Active Navigation yaw requests have a **40 deg/s minimum**, with exact zero retained for tolerance, braking/coasting and hold recheck. The minimum bypasses the ineffective lowest part of the yaw ramp; ramping continues above it. A pure turn requests about 19% electrical duty with this geometry. Tape and Teleop do not receive this new minimum. The heading gain stays **1.0 throughout Navigation**, including the goal: the former 1.2 approach gain and separate 2.4-gain final-turn handoff are removed. On the final leg the target is the actual goal heading, so a large requested turn starts during travel. Within the last **200 mm**, only the heading tolerance tightens to **1 degree**; it stays tight for the rest of the run, avoiding threshold chatter if sensor offsets change the remaining distance. XY and yaw remain concurrent. Sensor-based global XY correction is still committed only during the stopped final settle.
 
-Translation retains the same **350 mm/s cap** and **300 mm/s^2 acceleration**. There is no reduced-speed goal mode, mandatory XY-stop-then-turn, or timed brake/settle/correction-pulse cycle in Navigation. A continuous stopping-distance envelope accounts for the remaining distance, acceleration and **0.18 s brake response**; physical braking to stop within 10 mm is retained. The final 0.3 s settle happens only once both XY and heading meet their tolerances. The existing 15% nonzero motor-output floor remains. The route is defined by your intermediate poses: no automatic obstacle detour or collision-veto layer remains. Place the poses so the segments, corner blends and turns have room for the robot and manipulator.
+Translation retains the **350 mm/s cap**, **300 mm/s^2 acceleration** and **0.18 s brake response**. Near the final pose, measured encoder velocity predicts where coasting after neutral will end. The controller now sends neutral before requiring a stationary measurement; the old order could keep motors above the 15% floor while waiting for an unattainable powered speed below 8 mm/s.
+
+Once captured, the chassis coasts to a measured stop. The controller then observes stable ranges for **0.65 s**, applies eligible goal-wall corrections once, and rechecks the actual pose. It completes only within **10 mm / 1 degree**; if the stopped result is outside tolerance it resumes the same position task. Intermediate guides do not receive this final-stop behavior. There is no timed travel deadline, planner worker, or recovery-failure state.
 
 ### Motion tuning in one header
 
@@ -155,38 +177,34 @@ Edit **`src/main/include/RobotConfig.h`** for all motion tuning. The index at it
 
 The tape-test XY controller reads `position_control_config`; Navigation uses its own continuous final-leg settings in `navigation_config`. Moving existing Teleop values into named constants preserves their previous defaults. No motion gain, speed limit or tolerance needs a source-file edit.
 
-### Sensor geometry and driving feedback
+### Rebuilt sensor assistance
 
-This first version uses the four known outer arena walls plus the additional reference planes entered at initialization. It is sensor-assisted localization against known coordinates; it does not learn unknown obstacles as a SLAM system.
+The motion estimate remains encoder count increments plus reset-relative gyro yaw. No accelerometer velocity is integrated into autonomous X/Y, and no sensor-derived angular correction is added to heading.
 
-The unused restricted-region table has been removed. The court drawing remains the placement reference; the route is explicit and must clear the physical structures. Only the horizontal wall faces used by live range assistance remain in arena_config.
+The replacement range observer uses only finite known surfaces: the four arena walls and the horizontal wall spanning X=700..1300 at Y=1200/1220. Explicit initialization also checks that a selected horizontal-wall beam actually intersects its span. The previous persistent, potentially infinite reference planes are removed.
 
-The horizontal wooden wall below the upper region is separate from that restricted region. Its finite reference uses X=700..1300 mm (600 mm centred on X=1000), with faces Y=1200/1220 mm. These remain editable estimates based on the drawing and the user's approximate confirmation. `HORIZONTAL_WALL_REFERENCE_ENABLED` is now **true**. Only beams that intersect its actual span can reference it; beams passing its ends can still reference outer walls. The usual valid/fresh-reading and discrepancy checks apply, including sensor mount offsets and acquisition-time heading. This adds no sensor-required stop or clearance failure.
-
-Sensor mounts in the body frame (+X forward, +Y left) remain:
-
-| Sensor | Body offset (forward, left), mm | Beam angle from body-forward |
+| Sensor | Body offset forward,left mm | Beam from body-forward |
 | --- | --- | --- |
-| Left IR | (0, 60) | +90 degrees |
-| Rear sonar | (-173, 0) | 180 degrees |
-| Right IR | (0, -60) | -90 degrees |
-| Front sonar | (171.6, 0) | 0 degrees |
+| Left IR | (0,60) | +90 deg |
+| Rear sonar | (-173,0) | 180 deg |
+| Right IR | (0,-60) | -90 deg |
+| Front sonar | (171.6,0) | 0 deg |
 
-Every beam stays perpendicular to its robot side. For arena heading `h`, the Cartesian rotation is `h + 90 degrees`. Both the mount offset and beam direction are rotated with that angle. For a known plane X=Xw, the inferred center is `Xw - rotated_mount_x - range * beam_x`; Y uses the corresponding Y components. Multiple readings of one axis use squared beam-component weights.
+A short raw-odometry history supplies the pose/heading at acquisition, including sonar ping time. The mount and beam are rotated by arena heading +90 degrees. For X-wall referencing, centre X = wall X - rotated mount X - range times beam X; Y uses the corresponding components.
 
-A short pose history supplies the heading/position at acquisition time, including the sonar ping time. Oblique readings and readings during rotation can contribute; there is no near-normal-heading or low-yaw-rate requirement. Exactly parallel beams cannot observe the perpendicular axis.
+References require fresh valid ranges, a wall-normal beam component >=0.95, and agreement with the expected wall range within **WALL_MAX_INNOVATION_MM=100**. Each sensor keeps three independent observations of the same wall. Their inferred encoder biases must agree within **WALL_SAMPLE_SPREAD_MM=20**; the median is used. Sensors observing the same axis must also agree. Glancing, noisy, contradictory, stale or invalid data are ignored without a task fault.
 
-A reading must have a valid flag, finite in-range value and fresh timestamp. IR validity uses the existing final doubled distance (100-800 mm); sonar validity is 20-4000 mm. Cached readings are consumed once. A reading more than 100 mm from the predicted known-wall range is not associated with that wall and is silently skipped; a valid return from an unrelated object must not redefine the global position. None of these range checks stops motion.
+The accepted value estimates an absolute encoder-position bias. It is never integrated as sensor velocity. New independent observations adjust this separate driving offset with the existing 25% blend and at most 5 mm per update; cached values cannot accumulate corrections. The controller uses encoder pose plus that bias while moving. Loss of a range leaves the established bias and encoder/gyro tracking available.
 
-While driving, the accepted sensor/encoder discrepancy updates a separate offset, blended by 25% and limited to 5 mm per new update per axis. The controller uses **encoder pose + range offset**. For example, at heading 0 a rear reading of 277 mm plus its 173 mm mount offset indicates center Y=450 mm. If encoder Y is 500 mm, driving feedback gradually incorporates the -50 mm difference. Encoder distance, wheel calibration, gyro reference and global odometry are not rewritten during travel.
+Fresh short returns may still limit motion toward a physical obstacle, even if they are not accepted as an odometry reference. Their clearance calculation uses acquisition-time geometry and current encoder travel. It does not mix corrected world pose with an uncorrected sensor hit-point frame, nor write global X/Y.
 
-Navigation shows sensor-assisted pose while driving/searching and global odometry while initializing/stopped. When readings are missing or invalid, the route continues from encoders/gyro and the last accepted driving offset; invalid values never become zero-distance corrections.
+### One stopped goal reference
 
-### Stopped goal update
+Only the named destination's configured X-wall/Y-wall can commit global odometry at arrival. Three consistent samples must have been acquired after the measured stop/final settle began. Accepted corrections are applied once; their old residual windows are cleared and pose history is rebased. An axis without a fresh reference keeps its existing estimate.
 
-After the normal goal pose/heading check and a 0.3-second stationary settle, only range estimates acquired during that settle and still supported by fresh valid sensor data may be committed to global XY odometry. There is no extra sensor-residual gate and no requirement that every sensor be available. If the resulting position is outside the 10 mm tolerance, the normal position controller makes the final correction. Otherwise the goal completes. Unavailable ranges are skipped, not treated as task failures.
+The former second arrival InitializePose pass has been removed. It could discard a still-useful offset between legs or change pose after the controller had already declared a destination complete. Uncommitted range bias now survives a normal leg transition, and any changed final position is checked against the goal again before continuing.
 
-The same valid selected ranges may establish global X/Y during explicit initialization before travel. No covariance machinery, motor trims or empirical odometry scales are added.
+No covariance filter, motor trim, distance multiplier, SLAM map, or motion-model simulation is added. Configuration remains in RobotConfig.h, task behavior in Navigation.cpp, and raw encoder/gyro integration is retained.
 
 ### Remaining stops and validation
 

@@ -191,12 +191,11 @@ class RobotSubsystem : public frc2::SubsystemBase {
   Localization localization_{&hardware_};
   TapeAlignmentRoutine tapeRoutine_;
   GoalNavigationRoutine navigation_;
-  enum class PositionStage { Idle, WaitingLift, InitialReference, Next, Driving, Reference, Scan, FinalReference, Complete, Stopped };
+  enum class PositionStage { Idle, WaitingLift, InitialReference, Next, Driving, Scan, FinalReference, Complete, Stopped };
   PositionStage positionStage_=PositionStage::Idle;
   TapeSearchController tapeSearch_;
   unsigned nextPosition_=0;
   int activePosition_=-1;
-  bool positionReferenceStarted_=false;
   double positionStageTime_=0;
   std::string positionStatus_="Route is configured in RobotConfig.h; enable Autonomous, then Run";
   bool navigationSelected_=false;

@@ -7,6 +7,15 @@
 #include "RobotConfig.h"
 
 namespace navigation_detail {
+// Support of the asymmetric rectangular footprint along a world-space normal.
+constexpr double BodySupport(double forwardNormal,double leftNormal) {
+  return (forwardNormal>=0?robot_bounds_config::FRONT_MM*forwardNormal:-robot_bounds_config::REAR_MM*forwardNormal)+
+      (leftNormal>=0?robot_bounds_config::LEFT_MM*leftNormal:-robot_bounds_config::RIGHT_MM*leftNormal);
+}
+constexpr double FootprintSupport(double headingRad,double nx,double ny) {
+  const double a=headingRad+robot_geometry::PI/2,co=std::cos(a),si=std::sin(a);
+  return BodySupport(co*nx+si*ny,-si*nx+co*ny);
+}
 constexpr bool ValidWaypoint(const Waypoint& point) {
   return point.name && std::isfinite(point.xMM) && std::isfinite(point.yMM) && std::isfinite(point.headingDeg) &&
       point.xMM>=0 && point.xMM<=localization_config::ARENA_WIDTH_MM &&
@@ -94,7 +103,9 @@ class GoalNavigationRoutine {
     Complete, Aborted, Fault };
   void Enter();
   bool InitializePose(const PoseInitialization& settings);
-  bool StartGoal(RobotPose goal,const NavigationInput& in,const std::vector<RobotPose>& intermediates={});
+  bool StartGoal(RobotPose goal,const NavigationInput& in,const std::vector<RobotPose>& intermediates={},
+      double wallXMM=-1,double wallYMM=-1);
+  ArenaPoint ReferenceStopped(const NavigationInput& in,double wallXMM,double wallYMM,double since);
   void Update(const NavigationInput& in);
   RobotPose ObserveDrivingPose(const NavigationInput& in); // range support only; never commits odometry
   static bool StationaryForReference(const NavigationInput& in);
@@ -130,6 +141,8 @@ class GoalNavigationRoutine {
   void DriveRoute(const NavigationInput& in,double previousYaw);
   void AdvanceRoute(const NavigationInput& in);
   void CorrectFromWalls(NavigationInput& in);
+  bool StableWallBias(const NavigationInput& in,int axis,double& value,double wall=-1,double since=-1) const;
+  void LimitClearance(const NavigationInput& in);
   RobotPose SamplePose(double stamp) const;
   State state_=State::Unreferenced;
   bool referenced_=false;
@@ -141,19 +154,22 @@ class GoalNavigationRoutine {
   ArenaPoint legStart_={0,0};
   bool carryHeading_=false;
   bool transitHeadingActive_=false;
-  bool finalToleranceActive_=false;
+  bool finalToleranceActive_=false,finalCapture_=false;
   double transitHeadingTarget_=0;
   double carriedHeading_=0,worldVX_=0,worldVY_=0;
-  struct WallReference { int axis=-1; double coordinate=0; };
-  WallReference walls_[4];
   struct PoseSample { double time; RobotPose pose; };
   std::vector<PoseSample> history_;
-  double consumedStamp_[4]={-1,-1,-1,-1},wallTime_[2]={-1,-1};
-  double rangeOffset_[2]={0,0},rangeTarget_[2]={0,0},rangeStamp_[2]={-1,-1};
-  unsigned rangeSources_[2]={0,0};
+  struct RangeWindow {
+    double offset[3]={},stamp[3]={},wall[3]={};
+    int axis[3]={-1,-1,-1};
+    unsigned count=0,next=0;
+  };
+  RangeWindow ranges_[4];
+  double consumedStamp_[4]={-1,-1,-1,-1};
+  double rangeOffset_[2]={0,0},goalWall_[2]={-1,-1};
   ArenaPoint positionCorrection_={0,0};
   bool initialRequested_[2]={false,false};
-  double initialWall_[2]={0,0},initialHeading_=0;
+  double initialWall_[2]={0,0},initialHeading_=0,initialReferenceSince_=-1;
   bool initialHeadingPending_=false,poseResetPending_=false,initialUseArea_=false,initialSeedPosition_=false;
   RobotPose initialArea_={0,0,0};
   HeadingMotionControl heading_;
