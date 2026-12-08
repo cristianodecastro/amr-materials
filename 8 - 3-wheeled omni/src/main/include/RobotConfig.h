@@ -102,6 +102,8 @@ static constexpr double CALIBRATION_TRAVEL_TIMEOUT_S=60,CALIBRATION_SETTLE_TIMEO
 // User-measured Z travel; independent of wheel encoders and gear calculations.
 static constexpr double FULL_STROKE_COUNTS=3806,TRAVEL_MM=200;
 static constexpr double DEFAULT_HEIGHT_MM=TRAVEL_MM;
+static constexpr bool CALIBRATE_ON_FIRST_AUTONOMOUS=true;
+static constexpr double FRONT_SONAR_CLEAR_HEIGHT_MM=120;
 static constexpr double MM_PER_ENCODER_COUNT=TRAVEL_MM/FULL_STROKE_COUNTS;
 // Normal height controller: output = KP*error - KD*measured vertical speed.
 static constexpr double POSITION_KP=0.015,VELOCITY_KD=0.001; // +25% position-error-to-duty gain
@@ -114,6 +116,11 @@ static_assert(FULL_STROKE_COUNTS>0 && TRAVEL_MM>0 && MIN_RUNNING_OUTPUT>0 &&
               MIN_RUNNING_OUTPUT<=UP_OUTPUT && MIN_RUNNING_OUTPUT<=DOWN_OUTPUT,
               "Lift scale must be positive and running floor must fit both duty caps");
 // Confirmed on robot: positive M3 output raises; raw encoder counts increase.
+inline constexpr bool FrontSonarClear(bool known,double heightMM,bool upper,bool lower) {
+  if (lower) return false; // includes conflicting end switches
+  return upper || (known && std::isfinite(heightMM) &&
+      heightMM>=FRONT_SONAR_CLEAR_HEIGHT_MM-POSITION_TOLERANCE_MM);
+}
 }
 
 namespace servo_config {
@@ -280,20 +287,41 @@ static constexpr RoutePreset ROUTES[GOAL_COUNT][GOAL_COUNT]={
     {{NO_GUIDE,NO_GUIDE}}, {{LEFT_GUIDE,NO_GUIDE}}, {{NO_GUIDE,NO_GUIDE}}}};
 static constexpr double DEFAULT_GOAL_X_MM=GOALS[0].xMM,DEFAULT_GOAL_Y_MM=GOALS[0].yMM,DEFAULT_GOAL_HEADING_DEG=GOALS[0].headingDeg;
 }
-// Explicit-start Start -> Storage left -> ST1 -> robot-right tape search.
-namespace storage_test_config {
+// Generic named-position driver and optional end-of-route tape search.
+namespace position_driver_config {
 // Clear the west end of the Y=1200 wall before going north with the front
-// manipulator pointing east. The generic pair of shared guides stays unchanged.
+// manipulator pointing east. Select this instead of the redundant left guide.
 static constexpr navigation_config::GoalPreset WEST_CLEARANCE={"West clearance",300,900,-90};
+// This is the dashboard catalogue: every pose comes from the code above.
+// Position IDs 0..GOAL_COUNT-1 are named stops; the last three are pass-through guides.
+static constexpr int LEFT_POSITION=navigation_config::GOAL_COUNT;
+static constexpr int RIGHT_POSITION=LEFT_POSITION+1,CLEARANCE_POSITION=LEFT_POSITION+2;
+static constexpr int POSITION_COUNT=navigation_config::GOAL_COUNT+3;
+static constexpr unsigned MAX_ROUTE_POINTS=32;
+static constexpr int DEFAULT_ROUTE[]={CLEARANCE_POSITION,navigation_config::STORAGE_LEFT,navigation_config::STORAGE_TAPE_1};
+static constexpr bool TAPE_AFTER_ROUTE_DEFAULT=false;
+inline constexpr bool ValidPosition(int id) { return id>=0 && id<POSITION_COUNT; }
+inline constexpr bool PassThrough(int id) { return id>=navigation_config::GOAL_COUNT && ValidPosition(id); }
+inline constexpr navigation_config::GoalPreset Position(int id) {
+  return id<navigation_config::GOAL_COUNT?navigation_config::GOALS[id]:
+      (id==LEFT_POSITION?navigation_config::INTERMEDIATES[0]:
+       (id==RIGHT_POSITION?navigation_config::INTERMEDIATES[1]:WEST_CLEARANCE));
+}
+inline constexpr double WallX(int id) {
+  return id<navigation_config::GOAL_COUNT?navigation_config::STARTING_WALLS[id][0]:
+      (id==RIGHT_POSITION?localization_config::ARENA_WIDTH_MM:0);
+}
+inline constexpr bool HasWallY(int id) { return id>=0 && id<navigation_config::GOAL_COUNT; }
+inline constexpr double WallY(int id) { return HasWallY(id)?navigation_config::STARTING_WALLS[id][1]:0; }
 static constexpr double REFERENCE_SETTLE_S=0.25;
 static constexpr double SCAN_SPEED_MMPS=60,SCAN_ACCEL_MMPS2=80;
-static constexpr double SCAN_X_KP=1.0,SCAN_X_MAX_MMPS=30,SCAN_X_DEADBAND_MM=10;
+static constexpr double SCAN_CROSS_KP=1.0,SCAN_CROSS_MAX_MMPS=30,SCAN_CROSS_DEADBAND_MM=10;
 static constexpr double SCAN_MAX_TRAVEL_MM=300,SCAN_TIMEOUT_S=20;
 static constexpr double TAPE_BLACK_LEVEL=0.55;
 static constexpr unsigned TAPE_CHANNEL_MASK=0xF; // stop on first valid black detection on any CH0..CH3
 static_assert(SCAN_SPEED_MMPS>0 && SCAN_ACCEL_MMPS2>0 && SCAN_MAX_TRAVEL_MM>0 && SCAN_TIMEOUT_S>0 &&
               TAPE_BLACK_LEVEL>0 && TAPE_BLACK_LEVEL<=1 && (TAPE_CHANNEL_MASK&0xF)!=0,
-              "Storage tape search needs positive limits and a valid normalized black threshold/channel mask");
+              "Tape search needs positive limits and a valid normalized black threshold/channel mask");
 }
 // Stop/settle XY controller retained for the tape approach. Navigation's
 // continuous final-leg tuning lives in navigation_config above.

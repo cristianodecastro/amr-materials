@@ -75,12 +75,16 @@ std::string GoalNavigationRoutine::DefaultIntermediates(int source,int destinati
     if (!first) poses<<';';
     poses<<pose.xMM<<','<<pose.yMM<<','<<pose.headingDeg; first=false;
   };
+  if (source==navigation_config::START && destination==navigation_config::STORAGE_LEFT) {
+    append(position_driver_config::WEST_CLEARANCE);
+    return poses.str();
+  }
   // ST1 is above the horizontal wall with the manipulator pointing east.
   // Enter/leave its new routes through Storage left's clear west corridor.
   if (source==navigation_config::STORAGE_TAPE_1 && destination!=navigation_config::STORAGE_TAPE_1 &&
       destination!=navigation_config::STORAGE_LEFT) {
     append(navigation_config::GOALS[navigation_config::STORAGE_LEFT]);
-    append(storage_test_config::WEST_CLEARANCE);
+    append(position_driver_config::WEST_CLEARANCE);
   }
   for (const int guide:navigation_config::ROUTES[source][destination].guide) {
     if (guide==navigation_config::NO_GUIDE) continue;
@@ -88,7 +92,7 @@ std::string GoalNavigationRoutine::DefaultIntermediates(int source,int destinati
   }
   if (destination==navigation_config::STORAGE_TAPE_1 && source!=navigation_config::STORAGE_TAPE_1 &&
       source!=navigation_config::STORAGE_LEFT) {
-    append(storage_test_config::WEST_CLEARANCE);
+    append(position_driver_config::WEST_CLEARANCE);
     append(navigation_config::GOALS[navigation_config::STORAGE_LEFT]);
   }
   return poses.str();
@@ -122,7 +126,7 @@ void GoalNavigationRoutine::ConfirmReference() {
   if (!NeedsPoseReset()) return;
   controlPose_=requestedPose_; poseResetPending_=false; initialHeadingPending_=false;
   if (state_!=State::ReferenceReady) return;
-  referenced_=true; state_=State::Ready; status_="Referenced; select goal, then Go";
+  referenced_=true; state_=State::Ready; status_="Referenced; choose positions, then Run";
 }
 bool GoalNavigationRoutine::StartGoal(RobotPose goal,const NavigationInput& in,const std::string& intermediatePoses) {
   if (IsRunning()) return false;

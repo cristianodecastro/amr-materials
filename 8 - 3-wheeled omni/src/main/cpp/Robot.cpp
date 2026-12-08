@@ -33,7 +33,7 @@ void Robot::AutonomousInit() {
 }
 void Robot::TeleopInit() {
   subsystem_.StopAll();
-  frc::Shuffleboard::SelectTab("Motion");
+  frc::Shuffleboard::SelectTab("Navigation");
 }
 void Robot::TestInit() { subsystem_.StopAll(); }
 

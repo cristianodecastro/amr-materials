@@ -145,9 +145,9 @@ class GoalNavigationRoutine {
 };
 enum class TapeApproach { FromLeft, FromRight };
 
-// Short body-right search after arrival at ST1. It stops on detection; it does
+// Optional body-right search after the last queued pose. It stops on detection; it does
 // not reuse the older corner-origin tape approach or perform tape centring.
-class StorageTapeScan {
+class TapeSearchController {
  public:
   void Start(const RobotPose& pose,double now);
   void Update(const MotionInput& motion,const double (&blackLevel)[4],bool valid,double stamp);
@@ -167,7 +167,7 @@ class StorageTapeScan {
       if (!(level[i]>=0 && level[i]<=1)) return -1;
     }
     for (int i=0;i<4;++i)
-      if ((storage_test_config::TAPE_CHANNEL_MASK&(1u<<i)) && level[i]>=storage_test_config::TAPE_BLACK_LEVEL) return i;
+      if ((position_driver_config::TAPE_CHANNEL_MASK&(1u<<i)) && level[i]>=position_driver_config::TAPE_BLACK_LEVEL) return i;
     return -1;
   }
  private:

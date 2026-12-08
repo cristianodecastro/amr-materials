@@ -172,50 +172,43 @@ class RobotSubsystem : public frc2::SubsystemBase {
   void StopAutonomousLift();
 
  private:
-  void InitializeMotionDashboard();
   void InitializeSensingDashboard();
   void InitializeNavigationDashboard();
-  void InitializeTapeDashboard();
-  void InitializeLiftDashboard();
-  void InitializeServoDashboard();
-  void InitializeStorageTestDashboard();
-  void UpdateStorageTest(double now,double dt,bool start,bool stop);
-  bool StorageTestRunning() const;
-  void StopStorageTest(const std::string& status);
+  void InitializeManipulatorDashboard();
+  void EditPositionQueue();
+  void UpdatePositionDriver(double now,double dt,bool start);
+  bool PositionDriverRunning() const;
+  void StopPositionDriver(const std::string& status);
+  void BeginLiftCalibration(double now,bool automatic);
+  bool FrontSonarClearNow();
   void UpdateLift(double now);
   void UpdateTeleopServos();
   void UpdateStartingAreaSelection();
-  void UpdateGoalSelection();
   void UpdateTeleopDrive(double dt);
   void UpdateSonarPoll(double now);
   void UpdateTapeRoutine(double now,double dt,bool startLeft,bool startRight,bool stop);
   NavigationInput NavigationSample(double now,double dt,bool referenceOnly=false);
-  void UpdateNavigation(double now,double dt,bool reference,bool go,unsigned referenceMask=0xF);
+  void UpdateNavigation(double now,double dt,bool reference=false);
 
   Hardware hardware_;
   Localization localization_{&hardware_};
   TapeAlignmentRoutine tapeRoutine_;
   GoalNavigationRoutine navigation_;
-  enum class StorageStage { Idle, StartReference, ToStorage, StorageReference, ToST1,
-    ST1Reference, Scan, FinalReference, Complete, Stopped, Fault };
-  StorageStage storageStage_=StorageStage::Idle;
-  StorageTapeScan storageScan_;
-  nt::NetworkTableEntry startStorageTest_,stopStorageTest_;
-  double storageStageTime_=0;
-  bool storageReferenceStarted_=false,storageStartPoseApplied_=false;
-  std::string storageStatus_="Place at Start (1000,900,-90); enable Auto, then Run";
-  std::string storageReferenceStatus_="No reference requested";
+  enum class PositionStage { Idle, WaitingLift, InitialReference, Next, Driving, Reference, Scan, FinalReference, Complete, Stopped };
+  PositionStage positionStage_=PositionStage::Idle;
+  TapeSearchController tapeSearch_;
+  nt::NetworkTableEntry addPosition_,undoPosition_,clearPositions_,tapeAfterRoute_;
+  std::vector<int> pendingPositions_,activePositions_;
+  unsigned nextPosition_=0;
+  int activePosition_=-1;
+  bool activeTapeAfter_=false,positionReferenceStarted_=false;
+  double positionStageTime_=0;
+  std::string positionStatus_="Choose positions, Add, then Run in enabled Autonomous";
   bool navigationSelected_=false;
-  nt::NetworkTableEntry initializePose_,goToGoal_,stopNavigation_,goalX_,goalY_,goalHeading_;
-  nt::NetworkTableEntry intermediatePoses_,useEditedRoute_,initialX_,initialY_,initialHeading_;
-  frc::SendableChooser<int> goalChooser_;
+  nt::NetworkTableEntry initializePose_,goToGoal_,stopNavigation_,initialX_,initialY_,initialHeading_;
+  frc::SendableChooser<int> positionChooser_;
   frc::SendableChooser<int> startingAreaChooser_;
   int selectedStartingArea_=-1,initializedSource_=-1,activeGoal_=-1;
-  struct GoalSettings { double xMM,yMM,headingDeg; };
-  std::vector<GoalSettings> goalSettings_;
-  std::vector<std::string> routeSettings_;
-  int selectedGoal_=-1;
-  int selectedSource_=navigation_config::GOAL_COUNT; // GOAL_COUNT = unnamed current pose
   nt::NetworkTableEntry startTapeLeft_,startTapeRight_,stopTape_;
   bool autonomousSession_=false;
   std::string routineNotice_;
@@ -224,6 +217,7 @@ class RobotSubsystem : public frc2::SubsystemBase {
   LiftController lift_;
   LiftPositionController liftPosition_;
   LiftStrokeCalibration liftCalibration_;
+  bool autoLiftInitialized_=false,autoLiftStartupActive_=false;
   ServoTeleopController servoTeleop_;
   nt::NetworkTableEntry liftAutoUp_,liftAutoDown_,liftAutoStop_,liftCalibrate_,liftGoHeight_,liftTargetHeight_;
   int liftManualDirection_=0;
@@ -245,4 +239,5 @@ class RobotSubsystem : public frc2::SubsystemBase {
   double sonarRanges_MM_[localization_config::SONAR_COUNT]={-1,-1};
   double sonarReadTime_[localization_config::SONAR_COUNT]={-1,-1};
   bool sonarRangeValid_[localization_config::SONAR_COUNT]={false,false};
+  bool frontClearAtPing_=false,frontSampleClear_=false;
 };

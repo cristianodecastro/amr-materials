@@ -297,7 +297,15 @@ static_assert(localization_config::START_X_MM==1000 && localization_config::STAR
 static_assert(navigation_config::GOALS[navigation_config::STORAGE_TAPE_1].xMM==500 &&
               navigation_config::GOALS[navigation_config::STORAGE_TAPE_1].yMM==1760 &&
               navigation_config::GOALS[navigation_config::STORAGE_TAPE_1].headingDeg==-90,"ST1 is the supplied storage-tape approach pose");
-constexpr bool StorageTestRouteAndDetectionContract() {
+constexpr bool PositionCatalogueAndDetectionContract() {
+  if (position_driver_config::POSITION_COUNT!=navigation_config::GOAL_COUNT+3 ||
+      sizeof(position_driver_config::DEFAULT_ROUTE)/sizeof(int)>position_driver_config::MAX_ROUTE_POINTS) return false;
+  for (int id:position_driver_config::DEFAULT_ROUTE) if (!position_driver_config::ValidPosition(id)) return false;
+  for (int id=0;id<position_driver_config::POSITION_COUNT;++id) {
+    const auto pose=position_driver_config::Position(id);
+    if (!pose.name || pose.xMM<0 || pose.xMM>localization_config::ARENA_WIDTH_MM ||
+        pose.yMM<0 || pose.yMM>localization_config::ARENA_HEIGHT_MM || pose.headingDeg<-180 || pose.headingDeg>180) return false;
+  }
   for (int source=0;source<navigation_config::GOAL_COUNT;++source)
     for (int target=0;target<navigation_config::GOAL_COUNT;++target)
       for (int guide:navigation_config::ROUTES[source][target].guide)
@@ -305,10 +313,19 @@ constexpr bool StorageTestRouteAndDetectionContract() {
   if (navigation_config::ROUTES[navigation_config::START][navigation_config::STORAGE_LEFT].guide[0]!=navigation_config::LEFT_GUIDE ||
       navigation_config::ROUTES[navigation_config::STORAGE_LEFT][navigation_config::STORAGE_TAPE_1].guide[0]!=navigation_config::NO_GUIDE) return false;
   const double white[4]={0,0,0,0},tape[4]={0,0,0,1},invalid[4]={0,0,-1,1};
-  return StorageTapeScan::DetectedChannel(white,true)==-1 && StorageTapeScan::DetectedChannel(tape,false)==-1 &&
-      StorageTapeScan::DetectedChannel(invalid,true)==-1 && StorageTapeScan::DetectedChannel(tape,true)==3;
+  return TapeSearchController::DetectedChannel(white,true)==-1 && TapeSearchController::DetectedChannel(tape,false)==-1 &&
+      TapeSearchController::DetectedChannel(invalid,true)==-1 && TapeSearchController::DetectedChannel(tape,true)==3;
 }
-static_assert(StorageTestRouteAndDetectionContract(),"Start uses the left guide, Storage left -> ST1 is direct, and only valid normalized black samples detect tape");
+static_assert(PositionCatalogueAndDetectionContract(),"Code positions/default queue are valid, and only valid normalized black samples detect tape");
+
+static_assert(!lift_config::FrontSonarClear(false,150,false,false) &&
+              !lift_config::FrontSonarClear(true,118.9,false,false) &&
+              lift_config::FrontSonarClear(true,119,false,false) &&
+              lift_config::FrontSonarClear(true,120,false,false) &&
+              lift_config::FrontSonarClear(false,-1,true,false) &&
+              !lift_config::FrontSonarClear(true,200,true,true) &&
+              !lift_config::FrontSonarClear(true,std::numeric_limits<double>::quiet_NaN(),false,false),
+              "Front sonar needs known Z >=120 minus the 1mm tolerance or the real upper switch; bottom/conflicting switches override");
 
 static_assert(GoalNavigationRoutine::StationaryForReference(true,0,0,0) &&
               !GoalNavigationRoutine::StationaryForReference(false,0,0,0) &&
