@@ -24,11 +24,16 @@ constexpr double FootprintSupport(double headingRad,double nx,double ny) {
 }
 constexpr bool ValidWaypoint(const Waypoint& point) {
   return point.name && std::isfinite(point.xMM) && std::isfinite(point.yMM) && std::isfinite(point.headingDeg) &&
+      (!point.requireSettledHeading || point.stop) &&
       point.xMM>=0 && point.xMM<=localization_config::ARENA_WIDTH_MM &&
       point.yMM>=0 && point.yMM<=localization_config::ARENA_HEIGHT_MM &&
       point.headingDeg>=-180 && point.headingDeg<=180 &&
       (point.wallXMM==-1 || (point.wallXMM>=0 && point.wallXMM<=localization_config::ARENA_WIDTH_MM)) &&
       (point.wallYMM==-1 || (point.wallYMM>=0 && point.wallYMM<=localization_config::ARENA_HEIGHT_MM));
+}
+constexpr bool HeadingWithinTolerance(double actual,double target) {
+  return std::isfinite(actual) && std::isfinite(target) &&
+      std::cos(actual-target)>=std::cos(heading_control_config::HEADING_TOLERANCE_RAD);
 }
 constexpr bool ValidMission() {
   if (!ValidWaypoint(position_driver_config::INITIAL_POSITION) || position_driver_config::ROUTE_COUNT==0 ||
@@ -37,7 +42,7 @@ constexpr bool ValidMission() {
   return true;
 }
 }
-static_assert(navigation_detail::ValidMission(),"Initial waypoint and route must have finite in-arena poses and walls (-1 means keep)");
+static_assert(navigation_detail::ValidMission(),"Waypoint poses/walls must be valid; a critical heading also requires stop=true");
 
 struct MotionInput {
   RobotPose pose;
@@ -109,11 +114,12 @@ struct PoseInitialization {
 class GoalNavigationRoutine {
  public:
   enum class State { Unreferenced, Reference, ReferenceReady, Ready, Driving,
-    Stopping, CapturingReference, CorrectionReady, Complete, Aborted, Fault };
+    AligningHeading, SettlingHeading, Stopping, CapturingReference, CorrectionReady, Complete, Aborted, Fault };
   void Enter();
   bool InitializePose(const PoseInitialization& settings);
   bool StartGoal(RobotPose goal,const NavigationInput& in,const std::vector<RobotPose>& intermediates={},
-      double wallXMM=-1,double wallYMM=-1);
+      double wallXMM=-1,double wallYMM=-1,bool requireSettledHeading=false);
+  bool StartHeadingAlignment(double headingRad,const NavigationInput& in);
   bool BeginStoppedReference(const NavigationInput& in,double wallXMM,double wallYMM);
   bool NeedsPositionCorrection() const { return state_==State::CorrectionReady; }
   void ConfirmPositionCorrection(); // called only after localization committed XY
@@ -129,7 +135,8 @@ class GoalNavigationRoutine {
   void Fail(const std::string& message);
   State GetState() const { return state_; }
   bool IsRunning() const { return state_==State::Reference || state_==State::ReferenceReady ||
-      state_==State::Driving || state_==State::Stopping || state_==State::CapturingReference || NeedsPositionCorrection(); }
+      state_==State::Driving || state_==State::AligningHeading || state_==State::SettlingHeading ||
+      state_==State::Stopping || state_==State::CapturingReference || NeedsPositionCorrection(); }
   bool HasReference() const { return referenced_; }
   bool NeedsPoseReset() const { return poseResetPending_; }
   bool NeedsHeadingReset() const { return initialHeadingPending_; }
@@ -150,6 +157,7 @@ class GoalNavigationRoutine {
  private:
   void Stop() { forward_=left_=yaw_=0; }
   void ResetIntegrals() { xyIntegral_[0].Reset(); xyIntegral_[1].Reset(); heading_.ResetIntegral(); }
+  void BeginHeadingCheck();
   void DriveRoute(const NavigationInput& in,double previousYaw);
   ArenaPoint TranslationPI(double dx,double dy,double cap,double minimum,double dt);
   void AdvanceRoute(const NavigationInput& in);
@@ -174,6 +182,7 @@ class GoalNavigationRoutine {
   bool carryHeading_=false;
   bool transitHeadingActive_=false;
   bool finalToleranceActive_=false;
+  bool requireSettledHeading_=false,alignmentOnly_=false;
   double transitHeadingTarget_=0;
   double carriedHeading_=0,worldVX_=0,worldVY_=0;
   struct PoseSample { double time; RobotPose pose; };

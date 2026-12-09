@@ -110,7 +110,8 @@ void GoalNavigationRoutine::ConfirmReference() {
   if (state_!=State::ReferenceReady) return;
   referenced_=true; state_=State::Ready; status_="Ready: "+initializationStatus_;
 }
-bool GoalNavigationRoutine::StartGoal(RobotPose goal,const NavigationInput& in,const std::vector<RobotPose>& intermediates,double wallXMM,double wallYMM) {
+bool GoalNavigationRoutine::StartGoal(RobotPose goal,const NavigationInput& in,const std::vector<RobotPose>& intermediates,
+    double wallXMM,double wallYMM,bool requireSettledHeading) {
   if (IsRunning()) return false;
   if (!referenced_) { status_="Initialize pose first"; return false; }
   if (!HealthyMotion(in)) { status_="Cannot start: "+MotionIssue(in); return false; }
@@ -137,6 +138,7 @@ bool GoalNavigationRoutine::StartGoal(RobotPose goal,const NavigationInput& in,c
   finalToleranceActive_=false;
   transitHeadingTarget_=in.motion.pose.headingRad;
   goal_=goal; goal_.headingRad=robot_geometry::Wrap(goal_.headingRad);
+  requireSettledHeading_=requireSettledHeading; alignmentOnly_=false;
   captureSince_=-1; stoppedPose_.Reset(); goalWall_[0]=wallXMM; goalWall_[1]=wallYMM;
   remaining_=0; auto previous=start;
   for (auto p:route_) { remaining_+=std::hypot(p.x_MM-previous.x_MM,p.y_MM-previous.y_MM); previous=p; }
@@ -147,6 +149,21 @@ bool GoalNavigationRoutine::StartGoal(RobotPose goal,const NavigationInput& in,c
   for (auto& stamp:consumedStamp_) stamp=-1;
   status_=route_.size()==1?"Direct goal: concurrent XY + yaw":"Manual pose route started";
   return true;
+}
+void GoalNavigationRoutine::BeginHeadingCheck() {
+  Stop(); ResetIntegrals(); heading_.Reset(); worldVX_=worldVY_=0;
+  stoppedPose_.Reset(); captureSince_=-1; ClearRangeWindow();
+  state_=State::SettlingHeading; status_="Critical heading: neutral, waiting for settled angle";
+}
+bool GoalNavigationRoutine::StartHeadingAlignment(double headingRad,const NavigationInput& in) {
+  if (IsRunning()) return false;
+  if (!referenced_) { status_="Initialize pose before heading alignment"; return false; }
+  if (!HealthyMotion(in)) { status_="Cannot align heading: "+MotionIssue(in); return false; }
+  if (!std::isfinite(headingRad)) { status_="Heading target must be finite"; return false; }
+  goal_=in.motion.pose; goal_.headingRad=robot_geometry::Wrap(headingRad);
+  goalWall_[0]=goalWall_[1]=-1; positionCorrection_={0,0};
+  requireSettledHeading_=true; alignmentOnly_=true;
+  BeginHeadingCheck(); return true;
 }
 void GoalNavigationRoutine::AdvanceRoute(const NavigationInput& in) {
   const auto& m=in.motion; const ArenaPoint center={m.pose.x_MM,m.pose.y_MM};
@@ -356,6 +373,7 @@ bool GoalNavigationRoutine::BeginStoppedReference(const NavigationInput& in,doub
   if (!referenced_ || NeedsPositionCorrection() || !HealthyMotion(in)) return false;
   Stop(); ResetIntegrals(); heading_.Reset(); worldVX_=worldVY_=0;
   positionCorrection_={0,0}; goalWall_[0]=wallXMM; goalWall_[1]=wallYMM;
+  alignmentOnly_=false;
   captureSince_=-1; stoppedPose_.Reset(); ClearRangeWindow();
   state_=State::Stopping; status_="Neutral: waiting for odometry pose to settle";
   return true;
@@ -554,6 +572,33 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
   if (state_==State::ReferenceReady) return;
   const auto issue=MotionIssue(in);
   if (!issue.empty()) { Fail(issue+" - stopped"); return; }
+  if (state_==State::AligningHeading) {
+    // This is an explicit yaw-only movement BEFORE range capture, not a
+    // correction made during/after the neutral localization transaction.
+    CorrectFromWalls(in,false); controlPose_=m.pose;
+    xyIntegral_[0].Reset(); xyIntegral_[1].Reset(); worldVX_=worldVY_=0;
+    yaw_=heading_.Request(robot_geometry::Wrap(goal_.headingRad-m.pose.headingRad),previousYaw,m.yawRateRadps,
+        std::min(m.dt,localization_config::AUTO_MAX_CONTROL_STEP_S),heading_control_config::HEADING_TOLERANCE_RAD,
+        navigation_config::HEADING_KP,navigation_config::MAX_YAW_RATE_RADPS,navigation_config::MIN_YAW_RATE_RADPS);
+    LimitClearance(in);
+    status_="Critical heading: correcting yaw only before the next task";
+    if (std::fabs(yaw_)<=wheel_drive_config::COMMAND_STOP_RADPS) BeginHeadingCheck();
+    return;
+  }
+  if (state_==State::SettlingHeading) {
+    Stop(); ResetIntegrals(); worldVX_=worldVY_=0; controlPose_=input.motion.pose;
+    if (!stoppedPose_.Update(input.motion.pose,m.now,StationaryForReference(input))) {
+      status_="Critical heading: neutral, waiting for settled angle"; return;
+    }
+    if (!navigation_detail::HeadingWithinTolerance(input.motion.pose.headingRad,goal_.headingRad)) {
+      heading_.Reset(); state_=State::AligningHeading;
+      status_="Critical heading outside tolerance: preparing yaw-only correction"; return;
+    }
+    if (alignmentOnly_) {
+      state_=State::Complete; status_="Critical heading settled within tolerance; tape approach may start";
+    } else BeginStoppedReference(input,goalWall_[0],goalWall_[1]);
+    return;
+  }
   if (state_==State::Stopping || state_==State::CapturingReference) {
     Stop(); ResetIntegrals(); worldVX_=worldVY_=0;
     controlPose_=input.motion.pose; // show raw odometry, not a moving sensor filter
@@ -585,6 +630,8 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
       dy-measuredY*navigation_config::FINAL_BRAKE_RESPONSE_S);
   const bool coastToGoal=dx*measuredX+dy*measuredY>0 && predictedError<=navigation_config::POSITION_TOLERANCE_MM;
   if (leg_+1==route_.size() && (positionError<=navigation_config::POSITION_TOLERANCE_MM || coastToGoal) &&
-      headingError<=heading_control_config::HEADING_TOLERANCE_RAD)
-    BeginStoppedReference(input,goalWall_[0],goalWall_[1]);
+      headingError<=heading_control_config::HEADING_TOLERANCE_RAD) {
+    if (requireSettledHeading_) BeginHeadingCheck();
+    else BeginStoppedReference(input,goalWall_[0],goalWall_[1]);
+  }
 }

@@ -318,6 +318,12 @@ constexpr bool ConfiguredRouteAndDetectionContract() {
       TapeSearchController::DetectedChannel(invalid,true)==-1 && TapeSearchController::DetectedChannel(tape,true)==3;
 }
 static_assert(ConfiguredRouteAndDetectionContract(),"Code-defined waypoints/route are valid, and only valid normalized black samples detect tape");
+static_assert(position_driver_config::TAPE_STORAGE_1.stop && position_driver_config::TAPE_STORAGE_1.requireSettledHeading,
+    "Tape storage requires the critical heading tolerance on the stopped robot before continuing");
+static_assert(navigation_detail::HeadingWithinTolerance(-robot_geometry::PI/2+0.5*heading_control_config::HEADING_TOLERANCE_RAD,-robot_geometry::PI/2) &&
+    !navigation_detail::HeadingWithinTolerance(-robot_geometry::PI/2+2*heading_control_config::HEADING_TOLERANCE_RAD,-robot_geometry::PI/2) &&
+    navigation_detail::HeadingWithinTolerance(robot_geometry::PI,-robot_geometry::PI),
+    "Critical heading uses the configured tolerance and handles +/-180 wrap");
 
 constexpr bool IntegralLimitsAndResetContract() {
   IntegralCorrection oneStep,twoSteps;

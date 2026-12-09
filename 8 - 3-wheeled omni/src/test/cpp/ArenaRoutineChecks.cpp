@@ -824,6 +824,48 @@ void TapeVoltageCrossingLatchesNeutral() {
   }
   REQUIRE_ARENA(scan.Found() && !scan.Fault());
 }
+void CriticalHeadingRequiresActualSettledTolerance() {
+  GoalNavigationRoutine nav; auto in=MvpReference(nav);
+  for (auto& valid:in.valid) valid=false;
+  const double target=-robot_geometry::PI/2;
+  in.motion.pose={400,700,target+robot_geometry::Radians(0.5)};
+  REQUIRE_ARENA(nav.StartGoal({400,700,target},in,{},-1,-1,true));
+  nav.Update(in);
+  REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::SettlingHeading);
+  // A transient crossing of tolerance is not an aligned, stopped arrival.
+  in.motion.pose.headingRad=target+robot_geometry::Radians(3);
+  for (int packet=0;packet<30 && nav.GetState()!=GoalNavigationRoutine::State::AligningHeading;++packet) {
+    in.motion.now+=0.02; nav.Update(in);
+    REQUIRE_ARENA(nav.Forward()==0 && nav.Left()==0 && !nav.NeedsPositionCorrection());
+  }
+  REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::AligningHeading);
+  in.motion.now+=0.02; nav.Update(in);
+  REQUIRE_ARENA(nav.Forward()==0 && nav.Left()==0 && nav.Yaw()<0);
+  REQUIRE_ARENA(!nav.NeedsPoseReset() && !nav.NeedsHeadingReset());
+  REQUIRE_ARENA(Near(in.motion.pose.headingRad,target+robot_geometry::Radians(3)));
+  // Supply an actual settled heading, without resetting or faking the gyro.
+  in.motion.pose.headingRad=target;
+  for (int packet=0;packet<80 && nav.GetState()!=GoalNavigationRoutine::State::Complete;++packet) {
+    in.motion.now+=0.02; nav.Update(in);
+    REQUIRE_ARENA(nav.Forward()==0 && nav.Left()==0 && nav.Yaw()==0);
+    if (nav.NeedsPositionCorrection()) nav.ConfirmPositionCorrection();
+  }
+  REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::Complete);
+  // Next-task alignment is independent of the completed route/reference.
+  in.motion.pose.headingRad=target+robot_geometry::Radians(4);
+  REQUIRE_ARENA(nav.StartHeadingAlignment(target,in));
+  for (int packet=0;packet<30 && nav.GetState()!=GoalNavigationRoutine::State::AligningHeading;++packet) {
+    in.motion.now+=0.02; nav.Update(in);
+    REQUIRE_ARENA(nav.GetState()!=GoalNavigationRoutine::State::Complete && !nav.NeedsPositionCorrection());
+  }
+  REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::AligningHeading);
+  in.motion.pose.headingRad=target;
+  for (int packet=0;packet<40 && nav.GetState()!=GoalNavigationRoutine::State::Complete;++packet) {
+    in.motion.now+=0.02; nav.Update(in);
+    REQUIRE_ARENA(nav.Forward()==0 && nav.Left()==0 && nav.Yaw()==0 && !nav.NeedsPositionCorrection());
+  }
+  REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::Complete);
+}
 void RunActiveChecks() {
   SharpAnalogConversionAndValidity(); YawRateUsesSensorSampleTime();
   FixedCobraReferencesNeedNoCalibration(); FixedCobraRejectsDisconnectedAndInvalidReadings();
@@ -837,6 +879,7 @@ void RunActiveChecks() {
   KnownPlacementRejectsOldPoseAndWrongWallReturns(); FinalCaptureCommandsNeutralBeforeVelocitySettles();
   ObliqueStoppedReferenceIsNormalOnlyAndNeverRestarts();
   TapeVoltageCrossingLatchesNeutral();
+  CriticalHeadingRequiresActualSettledTolerance();
 }
 }
 #ifdef ARENA_TEST_STANDALONE

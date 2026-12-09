@@ -8,13 +8,14 @@
 // For each waypoint: name, X, Y, heading, stop, X-wall, Y-wall.
 // Wall -1 keeps that odometry axis. Requested initial axes start from the
 // configured pose, then use consistent readings. stop=false is a transit guide.
+// Optional final true requires the critical heading tolerance AFTER coasting.
 namespace position_driver_config {
 static constexpr Waypoint START          ={"Start",             1000, 900,-90,true,    0,1200};
 static constexpr Waypoint STORAGE_LEFT   ={"Storage left",       270,1750,-90,true,    0,2000};
 static constexpr Waypoint STORAGE_RIGHT  ={"Storage right",     1700,1700, 90,true, 2000,2000};
 static constexpr Waypoint DELIVERY_LEFT  ={"Delivery left",      300, 400,  0,true,    0,   0};
 static constexpr Waypoint DELIVERY_RIGHT ={"Delivery right",    1700, 400, 90,true, 2000,   0};
-static constexpr Waypoint TS1            ={"Tape storage 1",    500,1760,-90,true,    0,2000};
+static constexpr Waypoint TAPE_STORAGE_1 ={"Tape storage 1",    500,1760,-90,true,    0,2000,true};
 static constexpr Waypoint INTERMEDIATE_LEFT ={"Intermediate left", 500,900,-90,false};
 static constexpr Waypoint INTERMEDIATE_RIGHT={"Intermediate right",1500,900,-90,false};
 static constexpr Waypoint WEST_CLEARANCE ={"West clearance",     270, 900,-90,false,   0,  -1};
@@ -22,7 +23,7 @@ static constexpr Waypoint WEST_CLEARANCE ={"West clearance",     270, 900,-90,fa
 // Choose initial placement and the exact route. No hidden route generation.
 static constexpr Waypoint INITIAL_POSITION=START;
 static constexpr bool SET_INITIAL_HEADING=true; // false keeps the current gyro frame
-static constexpr Waypoint ROUTE[]={WEST_CLEARANCE,STORAGE_LEFT,TS1};
+static constexpr Waypoint ROUTE[]={WEST_CLEARANCE,STORAGE_LEFT,TAPE_STORAGE_1};
 static constexpr unsigned ROUTE_COUNT=sizeof(ROUTE)/sizeof(ROUTE[0]);
 // After ROUTE, wait for Next task before scanning and centring on tape.
 // Maximum requested robot-right tape-seeking speed (mm/s). Raise to seek faster;

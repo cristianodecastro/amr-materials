@@ -167,7 +167,8 @@ void RobotSubsystem::UpdateLift(double now) {
   if (stop) liftAutoStop_.SetBoolean(false);
   if (calibrate) liftCalibrate_.SetBoolean(false);
   if (go) liftGoHeight_.SetBoolean(false);
-  const bool sequenceOwnsLift=positionStage_==PositionStage::Lowering || positionStage_==PositionStage::PreparingTape;
+  const bool sequenceOwnsLift=positionStage_==PositionStage::Lowering || positionStage_==PositionStage::PreparingTape ||
+      positionStage_==PositionStage::AlignTapeHeading;
   if (sequenceOwnsLift && (stop || go || up || down))
     StopPositionDriver("Position sequence cancelled by manipulator command");
   if (!allowed || stop || (up && down) || (calibrate && (up || down || go))) {
@@ -276,7 +277,8 @@ void RobotSubsystem::UpdateNavigation(double now,double dt,bool reference) {
       navigation_.InitializePose(settings);
     }
   }
-  if (hardware_.HasDriveFault() && navigation_.GetState()==GoalNavigationRoutine::State::Driving)
+  if (hardware_.HasDriveFault() && (navigation_.GetState()==GoalNavigationRoutine::State::Driving ||
+      navigation_.GetState()==GoalNavigationRoutine::State::AligningHeading))
     navigation_.Fail(hardware_.GetDriveStatus());
 
   navigation_.Update(in);
@@ -291,7 +293,8 @@ void RobotSubsystem::UpdateNavigation(double now,double dt,bool reference) {
     localization_.ApplyReference(navigation_.RequestedPose(),navigation_.NeedsHeadingReset());
     navigation_.ConfirmReference();
   }
-  const bool drive=navigation_.GetState()==GoalNavigationRoutine::State::Driving;
+  const bool drive=navigation_.GetState()==GoalNavigationRoutine::State::Driving ||
+      navigation_.GetState()==GoalNavigationRoutine::State::AligningHeading;
   hardware_.SetAutonomousDriveEnabled(drive);
   if (drive) {
     hardware_.DriveAutonomousRobotRelative(navigation_.Forward(),navigation_.Left(),navigation_.Yaw(),
@@ -484,7 +487,7 @@ void RobotSubsystem::InitializeNavigationDashboard() {
         " Y="+(start.wallYMM>=0?DisplayWallInput(start.wallYMM):"keep")+
         " H="+(position_driver_config::SET_INITIAL_HEADING?DisplayWallInput(start.headingDeg):"keep");
   }).WithPosition(5,2).WithSize(3,1);
-  tab.AddString("Navigation P8-r62",[this] {
+  tab.AddString("Navigation P8-r63",[this] {
     if (hardware_.HasDriveFault()) return hardware_.GetDriveStatus();
     if (autoLiftStartupActive_) return std::string("First Auto: calibrating lift / raising to clear sonar");
     if (!routineNotice_.empty()) return routineNotice_;
@@ -505,7 +508,8 @@ bool RobotSubsystem::PositionDriverRunning() const {
   return positionStage_>=PositionStage::WaitingLift && positionStage_<=PositionStage::Lowering;
 }
 void RobotSubsystem::StopPositionDriver(const std::string& status) {
-  if (positionStage_==PositionStage::Lowering || positionStage_==PositionStage::PreparingTape) StopAutonomousLift();
+  if (positionStage_==PositionStage::Lowering || positionStage_==PositionStage::PreparingTape ||
+      positionStage_==PositionStage::AlignTapeHeading) StopAutonomousLift();
   tapeSearch_.Abort(); positionStage_=PositionStage::Stopped; positionStatus_=status; routineNotice_.clear();
   if (navigation_.IsRunning()) navigation_.Abort();
   hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
@@ -544,8 +548,27 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
     hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
     if (lift_.HeightMM(hardware_.GetLiftEncoderRaw())<lift_config::FRONT_SONAR_CLEAR_HEIGHT_MM-lift_config::POSITION_TOLERANCE_MM ||
         !GoalNavigationRoutine::StationaryForReference(NavigationSample(now,dt))) return;
-    tapeSearch_.Start(navigation_.ObserveDrivingPose(NavigationSample(now,dt)),now);
-    enter(PositionStage::Scan,"Searching and centring on tape");
+    const auto& goal=position_driver_config::ROUTE[activePosition_];
+    if (!navigation_.StartHeadingAlignment(robot_geometry::Radians(goal.headingDeg),NavigationSample(now,dt))) {
+      StopPositionDriver(navigation_.Status()); return;
+    }
+    enter(PositionStage::AlignTapeHeading,"Before tape: checking the configured critical heading");
+    return;
+  }
+  if (positionStage_==PositionStage::AlignTapeHeading) {
+    UpdateNavigation(now,dt);
+    positionStatus_="Before tape: "+navigation_.Status();
+    if (navigation_.GetState()==GoalNavigationRoutine::State::Fault || navigation_.GetState()==GoalNavigationRoutine::State::Aborted) {
+      StopPositionDriver(navigation_.Status()); return;
+    }
+    if (navigation_.GetState()!=GoalNavigationRoutine::State::Complete) return;
+    auto scanPose=navigation_.ObserveDrivingPose(NavigationSample(now,dt));
+    // Set the CONTROL TARGET to the code-defined heading, not a measured
+    // coast error. This never resets/overwrites the gyro or odometry angle.
+    scanPose.headingRad=robot_geometry::Radians(position_driver_config::ROUTE[activePosition_].headingDeg);
+    tapeSearch_.Start(scanPose,now);
+    enter(PositionStage::Scan,"Critical heading settled; searching robot-right for tape");
+    return;
   }
   if (positionStage_==PositionStage::WaitingLift) {
     hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
@@ -579,7 +602,8 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
     }
     activePosition_=nextPosition_++;
     const auto& goal=position_driver_config::ROUTE[activePosition_];
-    if (!navigation_.StartGoal({goal.xMM,goal.yMM,robot_geometry::Radians(goal.headingDeg)},NavigationSample(now,dt),guides,goal.wallXMM,goal.wallYMM)) {
+    if (!navigation_.StartGoal({goal.xMM,goal.yMM,robot_geometry::Radians(goal.headingDeg)},NavigationSample(now,dt),
+        guides,goal.wallXMM,goal.wallYMM,goal.requireSettledHeading)) {
       StopPositionDriver(navigation_.Status()); return;
     }
     enter(PositionStage::Driving,std::string("To ")+goal.name);

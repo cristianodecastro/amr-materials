@@ -34,8 +34,10 @@ struct Waypoint {
   double xMM,yMM,headingDeg;
   bool stop;
   double wallXMM,wallYMM;
-  constexpr Waypoint(const char* label,double x,double y,double heading,bool isStop=true,double wallX=-1,double wallY=-1)
-      :name(label),xMM(x),yMM(y),headingDeg(heading),stop(isStop),wallXMM(wallX),wallYMM(wallY) {}
+  bool requireSettledHeading;
+  constexpr Waypoint(const char* label,double x,double y,double heading,bool isStop=true,double wallX=-1,double wallY=-1,
+      bool settledHeading=false)
+      :name(label),xMM(x),yMM(y),headingDeg(heading),stop(isStop),wallXMM(wallX),wallYMM(wallY),requireSettledHeading(settledHeading) {}
 };
 struct RangeSensorMount { double mountX_MM,mountY_MM,beamAngleDeg; };
 struct SonarConfig { int triggerDio,echoDio; const char* name; };

@@ -191,7 +191,7 @@ class RobotSubsystem : public frc2::SubsystemBase {
   Localization localization_{&hardware_};
   GoalNavigationRoutine navigation_;
   enum class PositionStage { Idle, WaitingLift, InitialReference, Next, Driving, AwaitingTask,
-    PreparingTape, Scan, FinalReference, Retreat, Lowering, Complete, Stopped };
+    PreparingTape, AlignTapeHeading, Scan, FinalReference, Retreat, Lowering, Complete, Stopped };
   PositionStage positionStage_=PositionStage::Idle;
   TapeSearchController tapeSearch_;
   unsigned nextPosition_=0;
