@@ -14,7 +14,7 @@ Top view, with robot-forward toward the TOP of the supplied wheel diagram:
 
 M3 is the Z lift, with its own Titan encoder and upper/lower FlexDIO switches. Its Teleop D-pad controls, height tasks, repeatable warm-up calibration and diagnostics are on the Manipulator tab, together with both restored Studica servos.
 
-Body coordinates are +X forward, +Y left; positive rotation is counterclockwise. The picture instead draws +Y toward the robot front. Picture angles 150/270/30 degrees therefore become body angles 60/180/300 degrees. Arena coordinates remain +X east and +Y north. Heading zero is NORTH (+Y), +90 degrees is west, -90 degrees is east, and +/-180 degrees is south. Tape tests start north; Navigation accepts a supplied starting heading. Arena yaw is converted to Cartesian angles only for trigonometry; raw gyro yaw remains a reset-relative reference.
+Body coordinates are +X forward, +Y left; positive rotation is counterclockwise. The picture instead draws +Y toward the robot front. Picture angles 150/270/30 degrees therefore become body angles 60/180/300 degrees. Arena coordinates remain +X east and +Y north. Heading zero is NORTH (+Y), +90 degrees is west, -90 degrees is east, and +/-180 degrees is south. Navigation accepts a supplied starting heading. Arena yaw is converted to Cartesian angles only for trigonometry; raw gyro yaw remains a reset-relative reference.
 
 Wheel diameter is 102 mm. The center-to-wheel-center distance L is 159.74 mm for all three tangent wheels. This is the rotational moment arm, not the wheel radius. Encoders use 1464 counts per wheel revolution, giving approximately 0.218881455 mm/count. No external gearing is configured.
 
@@ -30,15 +30,15 @@ Motor polarity does not determine encoder wiring polarity. The corrected physica
 
 Commands and encoder odometry use the same geometry. Odometry subtracts gyro rotation from each wheel's travel and integrates nominal encoder distance with reset-relative gyro heading. The former 180-degree layout offset, reversed yaw multiplier and empirical 0.9555 odometry scale are removed.
 
-The mixer produces proportional wheel requests with common saturation. At the final Titan output, every nonzero drive command has a **15% minimum electrical duty**, configured by `wheel_drive_config::MIN_RUNNING_OUTPUT`. This applies to translation, rotation and heading correction in Teleop, tape tests and navigation. A deliberately stationary wheel, neutral command, Stop, Disable or fault still produces exactly zero. If an output cap is below 15%, the output is zero rather than exceeding the cap. CAN duties are rounded to whole percentages; the Navigation PWM readouts display the actual electrical duty, so they show zero or at least 15% in magnitude. The floor can change wheel-speed ratios at low requests, so it is a breakaway setting, not a calibrated speed guarantee.
+The mixer produces proportional wheel requests with common saturation. At the final Titan output, every nonzero drive command has a **20% minimum electrical duty**, configured by `wheel_drive_config::MIN_RUNNING_OUTPUT`. This applies to translation, rotation and heading correction in Teleop, line alignment and navigation. A deliberately stationary wheel, neutral command, Stop, Disable or fault still produces exactly zero. If an output cap is below 20%, the output is zero rather than exceeding the cap. CAN duties are rounded to whole percentages; the Navigation PWM readouts display the actual electrical duty, so they show zero or at least 20% in magnitude. The floor can change wheel-speed ratios at low requests, so it is a breakaway setting, not a calibrated speed guarantee.
 
-Autonomous now applies a bounded common scaling before the final floor. For example, a small lateral request needs wheel magnitudes 15/30/15 to preserve zero yaw; independently flooring all three to 15 changes the chassis direction. The common scaling preserves ratios where possible and never raises an already larger command above its existing peak just to satisfy a nearly cancelled wheel. Its increased peak is bounded to 30% (or the lower electrical cap). The final per-wheel 15% rule still applies. Teleop does not use this new common scaling, and encoder readings never apply motor trims.
+Autonomous now applies a bounded common scaling before the final floor. For example, a small lateral request needs wheel magnitudes 20/40/20 to preserve zero yaw; independently flooring all three to 20 changes the chassis direction. The common scaling preserves ratios where possible and never raises an already larger command above its existing peak just to satisfy a nearly cancelled wheel. Its increased peak is bounded to 40% (or the lower electrical cap). The final per-wheel 20% rule still applies. Teleop does not use this new common scaling, and encoder readings never apply motor trims.
 
-Before this Auto-only scaling, wheel requests below **AUTO_NEUTRAL_WHEEL_RATIO=0.10** of the largest wheel request are now set to true zero. A tiny transverse correction must not turn a nearly stationary wheel into a 15% steering input. For example, duty requests 0.02 / 0.0002 / -0.02 produce 15% / 0 / -15% canonical duty, rather than boosting the main pair to 30% and the almost-neutral wheel to 15%. Lateral 1:2:1 and pure-rotation vectors remain active, with the normal PWM floor. This is a shared near-cancellation rule, not an individual wheel trim; Teleop does not use it. Its threshold is editable in wheel_drive_config.
+Before this Auto-only scaling, wheel requests below **AUTO_NEUTRAL_WHEEL_RATIO=0.10** of the largest wheel request are now set to true zero. A tiny transverse correction must not turn a nearly stationary wheel into a 20% steering input. For example, duty requests 0.02 / 0.0002 / -0.02 produce 20% / 0 / -20% canonical duty, rather than boosting the main pair to 40% and the almost-neutral wheel to 20%. Lateral 1:2:1 and pure-rotation vectors remain active, with the normal PWM floor. This is a shared near-cancellation rule, not an individual wheel trim; Teleop does not use it. Its threshold is editable in wheel_drive_config.
 
 There are no individual motor trims, early-wheel holds or extra wheel-output ramps. Chassis limits remain half the estimated no-load wheel speed, 90% maximum electrical output, 400 mm/s^2 translation acceleration, and 90 deg/s rotation with 45 deg/s^2 acceleration. Chassis braking still reaches a true zero, which bypasses the running-duty floor.
 
-## Four-tab dashboard and position driver (P8-r56)
+## Four-tab dashboard and position driver (P8-r57)
 
 Exactly four custom tabs are published, each within **8 columns x 4 rows**:
 
@@ -46,10 +46,10 @@ Exactly four custom tabs are published, each within **8 columns x 4 rows**:
 | --- | --- |
 | Navigation | Separate X, Y and theta numeric displays; M0/M1/M2 raw counts / measured mm/s / actual PWM; compiled route/initialization displays; Initialize/Run/Stop |
 | Manipulator | Lift height/target/error/PWM, limits, calibration, height commands, both servo angles/enabled states |
-| Sensing | Sonar/IR distances and validity, front-reference clearance, IMU/odometry readiness, Cobra voltage/tape state, left/right tape tests |
+| Sensing | Sonar/IR distances and validity, front-reference clearance, IMU/odometry readiness, Cobra voltage/tape state and line-alignment status |
 | Camera | Take photo, capture status, last still preview, filename, size, count |
 
-The robot no longer publishes Motion, Storage test, Lift, Servos or Tape test tabs. Startup clears stale NetworkTables entries; an existing desktop Shuffleboard layout can still retain obsolete local tabs. Reopen with a fresh layout if needed. Boot and both operating modes select Navigation.
+Only Navigation, Manipulator, Sensing and Camera are published. Startup clears stale NetworkTables entries; an existing desktop Shuffleboard layout can still retain obsolete local tabs. Reopen with a fresh layout if needed. Boot and both operating modes select Navigation.
 
 Teleop is unchanged: center sticks to arm, left stick translates including diagonals, right stick rotates, D-pad jogs the lift. Triangle toggles FlexDIO 10 between 0/180 degrees; L1/R1 independently step FlexDIO 11 by +15/-15 degrees. Disabled/Test cannot drive actuators. **The first Autonomous enable now deliberately calibrates the lift.**
 
@@ -121,15 +121,15 @@ For clearance, a conservative envelope covers both the smoothly corrected drivin
 
 The corner-speed calculation is changed: a 90-degree corner now uses the existing **120 mm/s pass-speed setting**, rather than approximately 247 mm/s. Straight segments retain their 350 mm/s cap. A nearby footprint clearance also enables heading correction above 10 degrees rather than the usual 12, releasing at the usual 6 degrees; final heading tolerance remains 1 degree.
 
-These are command-side clearance/braking limits, not a physical collision-free guarantee or a simulated robot model. The 15% active PWM floor is retained, and real slip, coast response and distance calibration still need on-robot evaluation.
+These are command-side clearance/braking limits, not a physical collision-free guarantee or a simulated robot model. The 20% active PWM floor is retained, and real slip, coast response and distance calibration still need on-robot evaluation.
 
-### Tape tasks under Sensing
+### Line alignment after the position route
 
 After the compiled route finishes at ST1, the chassis stays stopped and Navigation displays **Next ready**. Press **Next task** once to search and centre on the line. Early/repeated presses are not queued and cannot skip route stages. Run and Next task move the robot only in enabled Autonomous. Navigation Stop, Disable or a mode change cancels the sequence without automatic resumption.
 
 The scan moves robot-right, holding the actual arrival heading and cross-track position. At ST1 heading -90 this is arena south/-Y. Detection starts centring rather than declaring success: the four calibrated Cobra levels determine which direction to correct, then CH1/CH2 must both be black, agree within 0.10, and exceed the outer-channel average by at least 0.20. Uniform white/black and invalid data never establish a centre. A centred pattern must remain fresh for 0.30 seconds while chassis outputs and measured motion are stopped.
 
-After centring, an optional stopped wall reference is applied once. The robot then moves **150 mm backward relative to its actual heading**, preserving that heading; at -90 degrees this decreases arena X. The existing navigation acceleration, 10 mm/1 degree final tolerances, sensor support and 15% active PWM floor remain in use. Only after retreat completes does it command the lift to **10 mm**, using its existing encoder height controller, 1 mm tolerance and limit-switch stops. Completion waits for the lift controller to reach the height.
+After centring, an optional stopped wall reference is applied once. The robot then moves **150 mm backward relative to its actual heading**, preserving that heading; at -90 degrees this decreases arena X. The existing navigation acceleration, 10 mm/1 degree final tolerances, sensor support and 20% active PWM floor remain in use. Only after retreat completes does it command the lift to **10 mm**, using its existing encoder height controller, 1 mm tolerance and limit-switch stops. Completion waits for the lift controller to reach the height.
 
 Edit **BACKWARD_AFTER_TAPE_MM** and **LIFT_AFTER_TAPE_MM** beside the route in RobotConfig.h to change these follow-ups. Other centring parameters are alongside them. The Manipulator target field shows the automatic 10 mm command. Stop cancels both chassis motion and any lift motion owned by this sequence; a manual manipulator command during its lift stage cancels that stage before taking over. Servos are not commanded by this sequence.
 
@@ -137,11 +137,11 @@ The first-enable lift calibration remains unchanged. Before tape scanning, a pre
 
 Defaults in **position_driver_config**: search/centre cap 60 mm/s, acceleration 80 mm/s^2, centre minimum request 30 mm/s, 300 mm or 20 seconds of valid scanning, black threshold 0.55, CH0..CH3 mask 0xF. Invalid Cobra data commands zero and waits; it cannot declare success. There is no fixed ST1 X/heading in the search controller.
 
-Sensing also has **Tape from left / Tape from right / Stop tape** for the existing corner reference, approach to (220,500)/(580,500) and inward CH1/CH2 centering. Stop tape cancels a standalone task or the active position/tape sequence; Navigation Stop cancels the position sequence. Choose one task at a time.
+Sensing displays sensor values and read-only **Line alignment** status. Navigation **Next task** is the single line-alignment entry point, and Navigation **Stop** cancels the sequence. The old standalone left/right approaches, their XY controller, duplicated centring gains and dashboard buttons have been removed.
 
 ### First-enable lift calibration and front-sonar clearance
 
-First Autonomous enable after program startup automatically seeks bottom at **-5% PWM**, then makes **one upward stroke at +5% PWM** and finishes at the upper switch. It retains the default 200 mm target without another traverse. The chassis stays stopped through calibration and until the lift clears the front sonar. A Navigation Run pressed during startup is retained and begins after this sequence finishes.
+First Autonomous enable after program startup automatically seeks bottom using **CALIBRATION_DOWN_OUTPUT**, then makes **one upward stroke using CALIBRATION_UP_OUTPUT** and finishes at the upper switch. It retains the default 200 mm target without another traverse. The chassis stays stopped through calibration and until the lift clears the front sonar. A Navigation Run pressed during startup is retained and begins after this sequence finishes.
 
 Successful startup is remembered for the current program run, so later Autonomous enables do not repeat it. An interrupted unfinished startup retries on the next Autonomous enable. A calibration fault does not loop automatically: use **Manipulator / Calibrate lift**, then Run again. Manual calibration remains available and cancels an active XY task.
 
@@ -163,9 +163,9 @@ Camera acquisition remains on demand. Take photo opens USB only for capture, clo
 
 Final named stops use 10 mm / 1 degree and a stationary settle. Guides use relaxed tolerances and continuous lookahead; translation and rotation overlap. The following motion/heading settings are unchanged by the dashboard consolidation.
 
-During transit, heading correction starts above **12 degrees** of error and releases near **6 degrees**. The yaw cap is **120 deg/s throughout Navigation** (previously 90), and heading gain is **1.0** (previously 0.8), for faster goal rotation. Teleop retains 90 deg/s and tape retains its own limit. Active Navigation yaw requests have a **40 deg/s minimum**, with exact zero retained for tolerance, braking/coasting and hold recheck. The minimum bypasses the ineffective lowest part of the yaw ramp; ramping continues above it. A pure turn requests about 19% electrical duty with this geometry. Tape and Teleop do not receive this new minimum. The heading gain stays **1.0 throughout Navigation**, including the goal: the former 1.2 approach gain and separate 2.4-gain final-turn handoff are removed. On the final leg the target is the actual goal heading, so a large requested turn starts during travel. Within the last **200 mm**, only the heading tolerance tightens to **1 degree**; it stays tight for the rest of the run, avoiding threshold chatter if sensor offsets change the remaining distance. XY and yaw remain concurrent. Sensor-based global XY correction is still committed only during the stopped final settle.
+During transit, heading correction starts above **12 degrees** of error and releases near **6 degrees**. The yaw cap is **120 deg/s throughout Navigation** (previously 90), and shared heading gain is **HEADING_KP=1.5**, with **HEADING_KI=0.10**, for faster goal rotation. Teleop retains 90 deg/s and tape retains its own limit. Active Navigation yaw requests have a **40 deg/s minimum**, with exact zero retained for tolerance, braking/coasting and hold recheck. The minimum bypasses the ineffective lowest part of the yaw ramp; ramping continues above it. A low-speed pure turn uses at least the global 20% drive electrical floor. Tape and Teleop do not receive this new minimum. The same heading Kp/Ki pair applies throughout navigation and line alignment; their yaw caps remain separate. On the final leg the target is the actual goal heading, so a large requested turn starts during travel. Within the last **200 mm**, only the heading tolerance tightens to **1 degree**; it stays tight for the rest of the run, avoiding threshold chatter if sensor offsets change the remaining distance. XY and yaw remain concurrent. Sensor-based global XY correction is still committed only during the stopped final settle.
 
-Translation retains the **350 mm/s cap**, **300 mm/s^2 acceleration** and **0.18 s brake response**. Near the final pose, measured encoder velocity predicts where coasting after neutral will end. The controller now sends neutral before requiring a stationary measurement; the old order could keep motors above the 15% floor while waiting for an unattainable powered speed below 8 mm/s.
+Translation retains the **350 mm/s cap**, **300 mm/s^2 acceleration** and **0.18 s brake response**. Near the final pose, measured encoder velocity predicts where coasting after neutral will end. The controller now sends neutral before requiring a stationary measurement; the old order could keep motors above the 20% floor while waiting for an unattainable powered speed below 8 mm/s.
 
 Once captured, the chassis coasts to a measured stop. The controller then observes stable ranges for **0.65 s**, applies eligible goal-wall corrections once, and rechecks the actual pose. It completes only within **10 mm / 1 degree**; if the stopped result is outside tolerance it resumes the same position task. Intermediate guides do not receive this final-stop behavior. There is no timed travel deadline, planner worker, or recovery-failure state.
 
@@ -177,12 +177,27 @@ Edit **`src/main/include/RobotConfig.h`** for all motion tuning. The index at it
 | --- | --- |
 | `navigation_config` | Translation speed/acceleration; 25 mm intermediate and 10 mm final tolerances; lookahead/corner blend; 12/6 degree transit hysteresis; transit gain; 200 mm tolerance-tightening distance; constant heading gain; continuous final-braking response; final settle duration; range blend/step limits |
 | `heading_control_config` | Final 1 degree tolerance; yaw speed/acceleration; rate damping; coasting prediction; heading recheck; stationary thresholds |
-| `position_control_config` | Tape-test XY gain, speed, braking, capture radius, filtering and correction/rest/settle times (Navigation does not use these pulse phases) |
 | `wheel_drive_config` | PWM floor; bounded common output scaling; neutral thresholds; encoder speed, stall and direction thresholds |
 | `localization_config` | Wheel geometry/count conversion; sensor mounts; control/sample timing; Teleop speeds, acceleration and stick deadband |
-| `tape_test_config` | Tape approach targets, speed/acceleration, scan/centering settings and task limits |
+| **position_driver_config** | Compiled route, scan/cross-track limits, one tape-centering Kp/Ki pair, retreat distance and subsequent lift target |
 
-The tape-test XY controller reads `position_control_config`; Navigation uses its own continuous final-leg settings in `navigation_config`. Moving existing Teleop values into named constants preserves their previous defaults. No motion gain, speed limit or tolerance needs a source-file edit.
+All active feedback gains are together under **CONTROLLER GAINS AND FILTERS** near the top of RobotConfig.h. There is one heading Kp/Ki pair and one tape-centering Kp/Ki pair. Scan cross-track control holds the forward coordinate; it is a different error from lateral line balance.
+
+| Feedback loop | Kp | Ki | Maximum integral contribution |
+| --- | ---: | ---: | ---: |
+| Navigation X/Y | 2.0 1/s | 0.10 1/s^2 | 30 mm/s per axis |
+| Shared heading | 1.5 1/s | 0.10 1/s^2 | 10 deg/s |
+| Tape balance | 100 mm/s per balance unit | 10 mm/s per balance-unit-second | 15 mm/s |
+| Scan cross-track | 1.0 1/s | 0.10 1/s^2 | 10 mm/s |
+| Lift height | 0.015 PWM fraction/mm | 0.001 PWM fraction/(mm*s) | 0.05 PWM fraction |
+
+The I term accumulates error using the bounded control interval in seconds, freezes when it would push farther into output saturation, and resets on error reversal, target change, stop, reaching tolerance or invalid input. Clearance limiting also clears the affected navigation integral. KI=0 explicitly disables a loop's integral for tuning. The existing damping, velocity ramps, braking limits, neutral commands, 20% drive floor and endpoint switches retain priority. Integral state affects motor requests only and never changes the IMU heading or localization offsets.
+
+Navigation X/Y now calculates a bounded PI velocity request inside its existing acceleration/braking envelope; guide pass speed remains enabled. Heading and lift retain their measured-rate damping, making those loops PI with velocity feedback. The shared heading Kp retains the current navigation value of 1.5; line alignment now uses that pair rather than its former separate 2.4 gain.
+
+Teleop chassis sticks directly request velocities and calibration directly requests constant duties; they are not position-error feedback controllers. No artificial integrator or per-wheel encoder trim is added to those paths. Sensor filters/blends also remain estimation coefficients rather than PID controllers. Normal lift positioning uses the same PI/velocity controller in both modes.
+
+These are bounded initial Ki settings, not gains verified against the physical robot. Tune one loop at a time using the header comments. No motion gain, speed limit or tolerance needs a source-file edit.
 
 ### Rebuilt sensor assistance
 
@@ -240,7 +255,7 @@ Physical verification and recovery:
 
 1. Disable the robot. Mount VMX securely and horizontally, with its yaw axis vertical (or configure the documented OmniMount orientation if mounted differently). Avoid touching or moving it during startup calibration.
 2. Wait for IMU ready and then keep it fully still for at least another 15 seconds. VMX's documented on-the-fly gyro calibration begins after about 8 seconds of stillness and takes another 7-8 seconds. This corrects gyro bias; it does not restore an arena reference lost to earlier drift.
-3. Set the desired initial heading in RobotConfig.h. Enable Autonomous and let automatic lift startup finish without pressing Run, Next task or a tape-test button. Check all three Navigation PWM readings are zero, then compare controlled heading over 30-60 seconds. Detailed raw-yaw/offset diagnosis requires temporary code instrumentation. No robot-model simulation is involved.
+3. Set the desired initial heading in RobotConfig.h. Enable Autonomous and let automatic lift startup finish without pressing Run or Next task. Check all three Navigation PWM readings are zero, then compare controlled heading over 30-60 seconds. Detailed raw-yaw/offset diagnosis requires temporary code instrumentation. No robot-model simulation is involved.
 4. A changing raw yaw with fixed offset and zero outputs indicates a sensor/calibration/mounting issue. A changing offset indicates a reference/reset event. Nonzero outputs mean heading control may be physically turning the robot and are a different test condition.
 5. If raw yaw still drifts significantly, perform the VMX factory calibration described by Studica: while Disabled, hold CAL for at least 10 seconds, release it, confirm the CAL LED briefly flashes, and press RESET. Keep the board level and completely still through calibration and the initial yaw-offset phase. Reconnect/reinitialize the arena pose afterward. Do not treat pose initialization or ZeroYaw as gyro-bias calibration.
 
@@ -286,7 +301,7 @@ The **Manipulator** tab has **Calibrate lift**, usable whenever needed during en
 
 The routine moves down until the bottom switch establishes zero, then moves up **once** until the upper switch is hit. If already at bottom, the downward seek is skipped by the limit guard. Calibration finishes at the upper **200 mm** position, with no return-to-bottom cycle and no additional raising move.
 
-Calibration bypasses position feedback, the normal ramp and the 15% running floor. It uses **CALIBRATION_UP_OUTPUT=0.05 (+5%)** and **CALIBRATION_DOWN_OUTPUT=0.05 (-5%)**, directly editable in RobotConfig.h. Normal position/jog caps remain **UP_OUTPUT=0.40 / DOWN_OUTPUT=0.30**. Constant PWM does not guarantee identical mechanical velocity under different loads.
+Calibration bypasses position feedback, the normal ramp and the 15% running floor. It uses **CALIBRATION_UP_OUTPUT=0.28 (+28%)** and **CALIBRATION_DOWN_OUTPUT=0.20 (-20%)**, directly editable in RobotConfig.h; this controller change does not alter those configured duties. Normal position/jog caps remain **UP_OUTPUT=0.40 / DOWN_OUTPUT=0.30**. Constant PWM does not guarantee identical mechanical velocity under different loads.
 
 At contact the corresponding hardware limit immediately commands zero on the next normal update. At bottom, the routine waits for the switch and encoder to remain stable for 0.10 s before starting the upward stroke. At top, it settles in the same way and completes. The single upward count span is retained as a diagnostic; there are no repeated samples or averaging arrays. It does not replace the user-supplied 3806-count height scale. **Calibration** displays the current phase or completion status.
 
@@ -300,7 +315,7 @@ The controller uses position error and filtered measured Z velocity:
 
 `desired_pwm = POSITION_KP * (target_mm - current_mm) - VELOCITY_KD * measured_mm_per_s`
 
-Defaults: `POSITION_KP=0.015` (+25% from 0.012), `VELOCITY_KD=0.001`, `VELOCITY_FILTER_S=0.08`. The increase is in the error-to-PWM gain for normal height moves; velocity damping and constant calibration duties are unchanged. Velocity feedback damps approach and cannot command travel away from the target merely to brake. No integral term, motor trim, external dynamic model or motion simulation is used.
+Normal height defaults: **POSITION_KP=0.015**, **POSITION_KI=0.001**, **POSITION_I_LIMIT_OUTPUT=0.05**, **VELOCITY_KD=0.001**, **VELOCITY_FILTER_S=0.08**. The bounded I term helps persistent height error while velocity feedback damps approach. Tolerance, limits, stop, calibration and manual jogging clear integral state. Constant-duty calibration remains outside the PI loop. No motor trim, external dynamic model or motion simulation is used.
 
 Output is capped at the directly configured **40% upward / 30% downward**. Its internal PWM ramp rises at `OUTPUT_RISE_PER_S=0.8` and falls at `OUTPUT_FALL_PER_S=1.6`. A reversal ramps through zero. The physical nonzero duty floor is `MIN_RUNNING_OUTPUT=0.15`; starting a motor therefore includes the necessary 15% breakaway step. Actual electrical output is zero or at least 15%, and the output caps always apply. Calibration uses its fixed duty path instead of this variable output path.
 

@@ -74,11 +74,11 @@ double KnownClearance(const RobotPose& pose) {
 }
 }
 void GoalNavigationRoutine::Enter() { *this=GoalNavigationRoutine{}; }
-void GoalNavigationRoutine::Abort() { Stop(); poseResetPending_=false; state_=State::Aborted; status_="Stopped"; }
-void GoalNavigationRoutine::Fail(const std::string& message) { Stop(); poseResetPending_=false; state_=State::Fault; status_=message; }
+void GoalNavigationRoutine::Abort() { Stop(); ResetIntegrals(); poseResetPending_=false; state_=State::Aborted; status_="Stopped"; }
+void GoalNavigationRoutine::Fail(const std::string& message) { Stop(); ResetIntegrals(); poseResetPending_=false; state_=State::Fault; status_=message; }
 bool GoalNavigationRoutine::InitializePose(const PoseInitialization& settings) {
   if (IsRunning() && state_!=State::Reference && state_!=State::ReferenceReady) return false;
-  Stop(); positionCorrection_={0,0}; referenced_=false; state_=State::Unreferenced;
+  Stop(); ResetIntegrals(); positionCorrection_={0,0}; referenced_=false; state_=State::Unreferenced;
   poseResetPending_=false; initialHeadingPending_=false;
   initialReferenceSince_=-1;
   const auto reject=[this](const std::string& message) { status_=initializationStatus_=message; return false; };
@@ -139,7 +139,7 @@ bool GoalNavigationRoutine::StartGoal(RobotPose goal,const NavigationInput& in,c
   settled_=-1; finalCapture_=false; goalWall_[0]=wallXMM; goalWall_[1]=wallYMM;
   remaining_=0; auto previous=start;
   for (auto p:route_) { remaining_+=std::hypot(p.x_MM-previous.x_MM,p.y_MM-previous.y_MM); previous=p; }
-  heading_.Reset(); Stop(); state_=State::Driving;
+  heading_.Reset(); ResetIntegrals(); Stop(); state_=State::Driving;
   history_.clear(); positionCorrection_={0,0};
   controlPose_=start;
   for (auto& window:ranges_) window=RangeWindow{};
@@ -165,8 +165,25 @@ void GoalNavigationRoutine::AdvanceRoute(const NavigationInput& in) {
     if (!carryHeading_ && headingError>navigation_config::INTERMEDIATE_HEADING_TOLERANCE_RAD) {
       carryHeading_=true; carriedHeading_=p.headingRad;
     }
-    legStart_={p.x_MM,p.y_MM}; ++leg_;
+    legStart_={p.x_MM,p.y_MM}; ++leg_; ResetIntegrals();
   }
+}
+ArenaPoint GoalNavigationRoutine::TranslationPI(double dx,double dy,double cap,double minimum,double dt) {
+  const double distance=std::hypot(dx,dy);
+  if (distance<=wheel_drive_config::COMMAND_STOP_MMPS || cap<=0) {
+    xyIntegral_[0].Reset(); xyIntegral_[1].Reset(); return {0,0};
+  }
+  double error[2]={dx,dy},request[2]={};
+  for (int axis=0;axis<2;++axis) {
+    const double base=navigation_config::POSITION_KP*error[axis];
+    const double componentCap=cap*std::fabs(error[axis])/distance;
+    request[axis]=base+xyIntegral_[axis].Update(error[axis],dt,navigation_config::POSITION_KI,
+        navigation_config::POSITION_I_LIMIT_MMPS,base,componentCap);
+  }
+  const double magnitude=std::hypot(request[0],request[1]);
+  if (magnitude==0) return {0,0};
+  const double speed=std::min(cap,std::max(minimum,magnitude));
+  return {request[0]*speed/magnitude,request[1]*speed/magnitude};
 }
 void GoalNavigationRoutine::DriveRoute(const NavigationInput& in,double previousYaw) {
   const auto& m=in.motion; const ArenaPoint center={m.pose.x_MM,m.pose.y_MM};
@@ -188,11 +205,12 @@ void GoalNavigationRoutine::DriveRoute(const NavigationInput& in,double previous
   const double start=inPlace || finalTolerance?release:(narrow?
       std::min(navigation_config::INTERMEDIATE_HEADING_TOLERANCE_RAD,navigation_config::TRANSIT_HEADING_START_RAD):
       navigation_config::TRANSIT_HEADING_START_RAD);
-  if (target!=transitHeadingTarget_) { transitHeadingTarget_=target; transitHeadingActive_=false; }
+  if (target!=transitHeadingTarget_) { transitHeadingTarget_=target; transitHeadingActive_=false; heading_.ResetIntegral(); }
   if (!transitHeadingActive_ && std::fabs(headingError)>start) transitHeadingActive_=true;
   if (std::fabs(headingError)<=release) transitHeadingActive_=false;
   yaw_=transitHeadingActive_?heading_.Request(headingError,previousYaw,m.yawRateRadps,m.dt,
-      release,navigation_config::TRANSIT_HEADING_KP,navigation_config::MAX_YAW_RATE_RADPS,navigation_config::MIN_YAW_RATE_RADPS):0;
+      release,navigation_config::HEADING_KP,navigation_config::MAX_YAW_RATE_RADPS,navigation_config::MIN_YAW_RATE_RADPS):0;
+  if (!transitHeadingActive_) heading_.ResetIntegral();
   if (std::fabs(yaw_)<=wheel_drive_config::COMMAND_STOP_RADPS) transitHeadingActive_=false;
   if (!intermediate) {
     const double dx=goal_.x_MM-center.x,dy=goal_.y_MM-center.y;
@@ -203,7 +221,8 @@ void GoalNavigationRoutine::DriveRoute(const NavigationInput& in,double previous
     const double response=navigation_config::ACCEL_MMPS2*navigation_config::FINAL_BRAKE_RESPONSE_S;
     const double speed=std::min(navigation_config::SPEED_MMPS,
         std::sqrt(response*response+2*navigation_config::ACCEL_MMPS2*available)-response);
-    const double wantedX=distance>0?dx*speed/distance:0,wantedY=distance>0?dy*speed/distance:0;
+    const auto request=TranslationPI(dx,dy,speed,0,m.dt);
+    const double wantedX=request.x,wantedY=request.y;
     const double change=std::hypot(wantedX-worldVX_,wantedY-worldVY_);
     const double gain=change>0?std::min(1.0,navigation_config::ACCEL_MMPS2*m.dt/change):1;
     worldVX_+=gain*(wantedX-worldVX_); worldVY_+=gain*(wantedY-worldVY_);
@@ -213,6 +232,7 @@ void GoalNavigationRoutine::DriveRoute(const NavigationInput& in,double previous
   }
   const auto p=route_[leg_]; const double distance=std::hypot(p.x_MM-center.x,p.y_MM-center.y);
   if (distance<=navigation_config::INTERMEDIATE_POSITION_TOLERANCE_MM) {
+    xyIntegral_[0].Reset(); xyIntegral_[1].Reset();
     worldVX_=worldVY_=0; status_="In-place turn "+std::to_string(leg_+1); return;
   }
   ArenaPoint carrot={p.x_MM,p.y_MM};
@@ -230,8 +250,10 @@ void GoalNavigationRoutine::DriveRoute(const NavigationInput& in,double previous
   double speed=std::min(cap,std::sqrt(cornerSpeed*cornerSpeed+2*navigation_config::ACCEL_MMPS2*
       std::max(0.0,distance-navigation_config::LOOKAHEAD_MM)));
   if (std::hypot(carrot.x-center.x,carrot.y-center.y)<navigation_config::MIN_SEGMENT_MM) carrot={p.x_MM,p.y_MM};
-  const double carrotDistance=std::hypot(carrot.x-center.x,carrot.y-center.y);
-  const double wantedX=(carrot.x-center.x)*speed/carrotDistance,wantedY=(carrot.y-center.y)*speed/carrotDistance;
+  // Keep the existing planned pass speed. PI adjusts direction here; only the
+  // final leg uses proportional speed reduction inside the braking envelope.
+  const auto request=TranslationPI(carrot.x-center.x,carrot.y-center.y,speed,speed,m.dt);
+  const double wantedX=request.x,wantedY=request.y;
   const double change=std::hypot(wantedX-worldVX_,wantedY-worldVY_);
   const double gain=change>0?std::min(1.0,navigation_config::ACCEL_MMPS2*m.dt/change):1;
   worldVX_+=gain*(wantedX-worldVX_); worldVY_+=gain*(wantedY-worldVY_);
@@ -331,6 +353,7 @@ void GoalNavigationRoutine::LimitClearance(const NavigationInput& in) {
   }
   const double a=robot_geometry::ArenaAngle(pose.headingRad),co=std::cos(a),si=std::sin(a);
   double vx=co*forward_-si*left_,vy=si*forward_+co*left_;
+  const double requestedVX=vx,requestedVY=vy;
   const double response=navigation_config::FINAL_BRAKE_RESPONSE_S;
   const double acceleration=navigation_config::ACCEL_MMPS2;
   const auto support=[&](double nx,double ny) {
@@ -377,7 +400,10 @@ void GoalNavigationRoutine::LimitClearance(const NavigationInput& in) {
     double low=0,high=1;
     for (int i=0;i<8;++i) { const double middle=(low+high)/2; if (fits(middle)) low=middle; else high=middle; }
     yaw_*=low;
+    heading_.ResetIntegral();
   }
+  if (std::fabs(vx-requestedVX)>1e-6) xyIntegral_[0].Reset();
+  if (std::fabs(vy-requestedVY)>1e-6) xyIntegral_[1].Reset();
   forward_=co*vx+si*vy; left_=-si*vx+co*vy;
   worldVX_=vx; worldVY_=vy;
 }
@@ -495,9 +521,9 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
         headingError<=heading_control_config::HEADING_TOLERANCE_RAD) finalCapture_=true;
   }
   if (!finalCapture_) return;
-  // Neutral must precede the measured-speed test: a 15% motor floor cannot
+  // Neutral must precede the measured-speed test: the running PWM floor cannot
   // reach an 8mm/s stationary threshold while it is still being powered.
-  Stop(); worldVX_=worldVY_=0;
+  Stop(); ResetIntegrals(); worldVX_=worldVY_=0;
   if (!StationaryForReference(input)) { settled_=-1; status_="Coasting to final stop"; return; }
   if (settled_<0) settled_=m.now;
   status_="Stopped: checking stable goal-wall references";

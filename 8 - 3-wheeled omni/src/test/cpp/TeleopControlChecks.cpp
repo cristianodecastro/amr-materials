@@ -319,6 +319,26 @@ constexpr bool ConfiguredRouteAndDetectionContract() {
 }
 static_assert(ConfiguredRouteAndDetectionContract(),"Code-defined waypoints/route are valid, and only valid normalized black samples detect tape");
 
+constexpr bool IntegralLimitsAndResetContract() {
+  IntegralCorrection oneStep,twoSteps;
+  const double once=oneStep.Update(2,0.2,0.5,1,0,10);
+  twoSteps.Update(2,0.1,0.5,1,0,10);
+  if (std::fabs(once-twoSteps.Update(2,0.1,0.5,1,0,10))>1e-9) return false;
+  IntegralCorrection limited;
+  if (limited.Update(10,0.1,1,0.2,0,1)!=0.2) return false;
+  if (limited.Update(-1,0.1,1,0.2,0,1)!=-0.1) return false; // reversal clears old I
+  limited.Reset();
+  // An actuator already capped by P must not keep winding up behind the cap.
+  if (limited.Update(1,0.1,1,0.2,1,1)!=0 || limited.Update(1,0.1,1,0.2,1,1)!=0) return false;
+  if (limited.Update(1,0.1,1,0.2,0,1)<=0) return false;
+  if (limited.Update(1,0.1,0,0.2,0,1)!=0) return false; // KI=0 disables/clears I
+  limited.Update(1,0.1,1,0.2,0,1);
+  if (limited.Update(1,0,1,0.2,0,1)!=0) return false; // invalid dt clears I
+  limited.Update(1,0.1,1,0.2,0,1);
+  return limited.Update(0,0.1,1,0.2,0,1)==0; // zero error cannot retain drive
+}
+static_assert(IntegralLimitsAndResetContract(),"Integral uses elapsed seconds, stays bounded, rejects windup, and resets on reversal/neutral/invalid input");
+
 constexpr bool TapeCenterAndRetreatGeometry() {
   const double white[4]={0,0,0,0},black[4]={1,1,1,1},center[4]={0,0.9,0.9,0};
   const double left[4]={0.9,0.9,0,0},right[4]={0,0,0.9,0.9},invalid[4]={0,0.9,0.9,-1};
@@ -364,21 +384,23 @@ constexpr bool MeasuredFootprintAndLeftCorridorFit() {
 static_assert(MeasuredFootprintAndLeftCorridorFit(),"Measured footprint fits west clearance at +/-10 degrees and the closer storage pose");
 
 constexpr bool AutonomousNeutralWheelDoesNotCauseSteering() {
+  const double floor=wheel_drive_config::MIN_RUNNING_OUTPUT;
+  const int floorPercent=static_cast<int>(std::ceil(floor*100-1e-9));
   double forward[3]={0.02,0.0002,-0.02};
   motor_output::PrepareAutonomousVector(forward,0.9);
-  if (forward[1]!=0 || motor_output::WheelTitanPercent(0,forward[0],0.9)!=-15 ||
-      motor_output::WheelTitanPercent(2,forward[2],0.9)!=15) return false;
+  if (forward[1]!=0 || motor_output::WheelTitanPercent(0,forward[0],0.9)!=-floorPercent ||
+      motor_output::WheelTitanPercent(2,forward[2],0.9)!=floorPercent) return false;
   double lateral[3]={0.05,-0.1,0.05};
   motor_output::PrepareAutonomousVector(lateral,0.9);
-  if (std::fabs(lateral[0]-0.15)>1e-9 || std::fabs(lateral[1]+0.30)>1e-9 ||
-      std::fabs(lateral[2]-0.15)>1e-9) return false;
+  if (std::fabs(lateral[0]-floor)>1e-9 || std::fabs(lateral[1]+2*floor)>1e-9 ||
+      std::fabs(lateral[2]-floor)>1e-9) return false;
   double yaw[3]={0.01,0.01,0.01};
   motor_output::PrepareAutonomousVector(yaw,0.9);
-  for (double value:yaw) if (std::fabs(value-0.15)>1e-9) return false;
+  for (double value:yaw) if (std::fabs(value-floor)>1e-9) return false;
   return true;
 }
 static_assert(AutonomousNeutralWheelDoesNotCauseSteering(),
-              "Near-neutral Auto wheels stay off; forward, lateral and yaw retain active 15% minimum and ratios");
+              "Near-neutral Auto wheels stay off; forward, lateral and yaw retain the configured minimum and ratios");
 
 static_assert(!LiftController::FrontSonarClear(false,150,false,false) &&
               !LiftController::FrontSonarClear(true,118.9,false,false) &&

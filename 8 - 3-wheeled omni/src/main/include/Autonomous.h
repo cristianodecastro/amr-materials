@@ -47,11 +47,13 @@ struct MotionInput {
 };
 class HeadingMotionControl {
  public:
-  void Reset() { opposed_=commandTime_=lastRequest_=lastMeasured_=0; direction_=0; holdRecheck_=0; }
+  void Reset() { opposed_=commandTime_=lastRequest_=lastMeasured_=0; direction_=0; holdRecheck_=0; integral_.Reset(); }
+  void ResetIntegral() { integral_.Reset(); }
   double Request(double error,double oldYaw,double measuredYaw,double dt,
       double deadband=heading_control_config::HOLD_HEADING_DEADBAND_RAD,
-      double gain=heading_control_config::HOLD_HEADING_KP,
-      double maxYaw=heading_control_config::HOLD_HEADING_MAX_YAW_RADPS,double minYaw=0);
+      double gain=navigation_config::HEADING_KP,
+      double maxYaw=heading_control_config::HOLD_HEADING_MAX_YAW_RADPS,double minYaw=0,
+      double ki=navigation_config::HEADING_KI);
   std::string CheckFeedback(double previousRequest,double measuredYaw,double dt);
   double FeedbackRequest() const { return lastRequest_; }
   double FeedbackMeasured() const { return lastMeasured_; }
@@ -60,28 +62,7 @@ class HeadingMotionControl {
   double commandTime_=0,lastRequest_=0,lastMeasured_=0;
   double holdRecheck_=0;
   int direction_=0;
-};
-
-// Stop/settle position controller retained for the tape test only.
-class WaypointDrive {
- public:
-  void Reset(ArenaPoint target,double now,double speed,double acceleration,
-      double initialForward=0,double initialLeft=0);
-  void Update(const MotionInput& motion,double measuredForward,double measuredLeft,double headingError);
-  bool Reached() const { return reached_; }
-  double Forward() const { return forward_; }
-  double Left() const { return left_; }
-  const std::string& Status() const { return status_; }
- private:
-  void LimitTranslation(double oldForward,double oldLeft,double acceleration,double dt);
-  enum class WaypointPhase { Travel, Brake, Settle, Correct };
-  WaypointPhase waypointPhase_=WaypointPhase::Travel;
-  ArenaPoint target_={0,0};
-  double forward_=0,left_=0,phaseTime_=0,settleTime_=-1;
-  double filteredForward_=0,filteredLeft_=0,correctionX_=0,correctionY_=0;
-  double maxSpeed_=0,acceleration_=0;
-  bool reached_=false;
-  std::string status_;
+  IntegralCorrection integral_;
 };
 
 struct NavigationInput {
@@ -144,7 +125,9 @@ class GoalNavigationRoutine {
   unsigned LegIndex() const { return leg_; }
  private:
   void Stop() { forward_=left_=yaw_=0; }
+  void ResetIntegrals() { xyIntegral_[0].Reset(); xyIntegral_[1].Reset(); heading_.ResetIntegral(); }
   void DriveRoute(const NavigationInput& in,double previousYaw);
+  ArenaPoint TranslationPI(double dx,double dy,double cap,double minimum,double dt);
   void AdvanceRoute(const NavigationInput& in);
   void CorrectFromWalls(NavigationInput& in);
   bool StableWallBias(const NavigationInput& in,int axis,double& value,double wall=-1,double since=-1) const;
@@ -179,11 +162,12 @@ class GoalNavigationRoutine {
   bool initialHeadingPending_=false,poseResetPending_=false,initialUseArea_=false,initialSeedPosition_=false;
   RobotPose initialArea_={0,0,0};
   HeadingMotionControl heading_;
+  IntegralCorrection xyIntegral_[2];
   std::string status_="Enable Autonomous, then Run to initialize and follow the route";
   std::string initializationStatus_="Run initializes from the configured starting placement";
   std::string wallStatus_="Encoders + gyro; ranges support XY when usable";
 };
-enum class TapeApproach { FromLeft, FromRight };
+
 
 // Operator-started body-right search and calibrated centring after the route.
 class TapeSearchController {
@@ -224,64 +208,9 @@ class TapeSearchController {
   void Fail(const std::string& reason);
   RobotPose startPose_{0,0,0};
   HeadingMotionControl heading_;
+  IntegralCorrection centerIntegral_,crossIntegral_;
   double started_=0,activeTime_=0,travel_=0,forward_=0,left_=0,yaw_=0;
   double centeredSince_=-1,lostSince_=-1;
   bool running_=false,found_=false,fault_=false,acquired_=false;
   std::string status_="Not started";
-};
-
-struct TapeRoutineInput {
-  MotionInput motion;
-  double leftRangeMM=-1,rearRangeMM=-1,leftTime=-1,rearTime=-1,cobraTime=-1;
-  bool leftValid=false,rearValid=false,cobraCalibrated=false;
-  LineReading line;
-  double blackLevel[4]={-1,-1,-1,-1}; // CH0 leftmost -> CH3 rightmost
-  double bodyForwardMMps=0,bodyLeftMMps=0;
-  bool driveOutputsZero=false;
-  double stoppedSince=-1;
-  TapeApproach approach=TapeApproach::FromLeft; // latched only on accepted Start
-};
-
-class TapeAlignmentRoutine {
- public:
-  enum class State { Waiting, Reference, ReferenceReady, DriveToPoint, SearchTape,
-    CenterTape, VerifyTape, Complete, Fault, Aborted };
-  void Enter();
-  void Update(const TapeRoutineInput& in);
-  void ConfirmPoseReset(double now);
-  void Abort();
-  void Fail(const std::string& reason);
-  bool IsRunning() const { return state_>=State::Reference && state_<=State::VerifyTape; }
-  bool NeedsPoseReset() const { return state_==State::ReferenceReady; }
-  State GetState() const { return state_; }
-  const RobotPose& GetReferencePose() const { return referencePose_; }
-  TapeApproach GetApproach() const { return approach_; }
-  ArenaPoint GetTarget() const {
-    return approach_==TapeApproach::FromLeft?tape_test_config::TARGET_FROM_LEFT:tape_test_config::TARGET_FROM_RIGHT;
-  }
-  const std::string& GetStatus() const { return status_; }
-  double GetForwardMMps() const { return forward_; }
-  double GetLeftMMps() const { return left_; }
-  double GetYawRadps() const { return yaw_; }
-  double FeedbackRequest() const { return heading_.FeedbackRequest(); }
-  double FeedbackMeasured() const { return heading_.FeedbackMeasured(); }
-  double GetScanTravelMM() const { return scanTravel_; }
-  static bool PoseFromWalls(double leftGap,double rearGap,RobotPose& pose);
- private:
-  void Stop() { forward_=left_=yaw_=0; }
-  void Begin(const TapeRoutineInput& in);
-  void SampleReference(const TapeRoutineInput& in);
-  bool CobraHealthy(const TapeRoutineInput& in) const;
-  bool Centered(const TapeRoutineInput& in) const;
-  void LimitTranslation(double oldForward,double oldLeft,double acceleration,double dt);
-  void DriveWaypoint(const TapeRoutineInput& in,double headingError);
-  const char* ApproachName() const { return approach_==TapeApproach::FromLeft?"From left: ":"From right: "; }
-  TapeApproach approach_=TapeApproach::FromLeft;
-  State state_=State::Waiting;
-  std::string status_="Supplied Cobra calibration ready; select Autonomous, enable, then choose a tape approach";
-  RobotPose referencePose_{0,0,0},scanStart_{0,0,0},progressPose_{0,0,0};
-  double forward_=0,left_=0,yaw_=0,stateTime_=0,scanTime_=0,settleTime_=-1,lostTime_=-1;
-  double motionEffortTime_=0,scanTravel_=0;
-  WaypointDrive point_;
-  HeadingMotionControl heading_;
 };

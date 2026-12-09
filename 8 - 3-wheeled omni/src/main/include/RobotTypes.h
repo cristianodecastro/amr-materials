@@ -2,6 +2,29 @@
 
 #include <cmath>
 
+// Shared PI state: stores the I contribution in output units, not raw error.
+// Conditional integration prevents windup against the caller's output cap.
+class IntegralCorrection {
+ public:
+  constexpr void Reset() { value_=previousError_=0; haveError_=false; }
+  constexpr double Update(double error,double dt,double ki,double limit,double base,double cap) {
+    if (!Finite(error) || !Finite(dt) || !Finite(ki) || !Finite(limit) || !Finite(base) || !Finite(cap) ||
+        dt<=0 || dt>0.5 || ki<=0 || limit<=0 || cap<=0 || error==0) { Reset(); return 0; }
+    if (haveError_ && error*previousError_<0) value_=0;
+    previousError_=error; haveError_=true;
+    const double sum=value_+ki*error*dt;
+    const double candidate=sum>limit?limit:(sum<-limit?-limit:sum);
+    const double change=candidate-value_;
+    // Freeze only the change pushing farther into saturation; allow unwinding.
+    if (!((base+candidate>cap && change>0) || (base+candidate<-cap && change<0))) value_=candidate;
+    return value_;
+  }
+ private:
+  static constexpr bool Finite(double x) { return x==x && x>-1e15 && x<1e15; }
+  double value_=0,previousError_=0;
+  bool haveError_=false;
+};
+
 // Shared units, geometry and sensor readings.
 struct RobotPose { double x_MM; double y_MM; double headingRad; };
 struct ArenaPoint { double x; double y; };

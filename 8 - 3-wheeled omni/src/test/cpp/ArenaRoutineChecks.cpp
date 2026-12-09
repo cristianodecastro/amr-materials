@@ -35,11 +35,6 @@ void SharpAnalogConversionAndValidity() {
     REQUIRE_ARENA(std::isfinite(reading.voltage));
   }
   REQUIRE_ARENA(Near(SharpIrFromVoltage(0.4).voltage,0.4));
-  // Sensor mounting offsets must not be doubled along with the measured gap.
-  const double rawFor200MM=std::pow(200/277.26,-1/1.2045);
-  RobotPose pose;
-  REQUIRE_ARENA(TapeAlignmentRoutine::PoseFromWalls(SharpIrFromVoltage(rawFor200MM).distanceMM,100,pose));
-  REQUIRE_ARENA(Near(pose.x_MM,460) && Near(pose.y_MM,273));
   // Nominal 60 mm is invalid before doubling but 120 mm is a valid final gap.
   const auto doubledIntoRange=SharpIrFromVoltage(std::pow(60/277.26,-1/1.2045));
   REQUIRE_ARENA(doubledIntoRange.valid && Near(doubledIntoRange.distanceMM,120));
@@ -235,202 +230,9 @@ void EncoderGyroOdometryChecks() {
   REQUIRE_ARENA(Near(manual.Pose().x_MM,before.x_MM));
   REQUIRE_ARENA(Near(autonomous.Pose().headingRad,0));
 }
-TapeRoutineInput TapeInput() {
-  TapeRoutineInput in; in.driveOutputsZero=true; in.stoppedSince=0;
-  in.motion={{950,900,0},0,0.02,true,false,false,0}; // pre-reference pose is deliberately unrelated
-  in.leftRangeMM=250; in.rearRangeMM=100;
-  in.leftTime=in.rearTime=in.cobraTime=0;
-  in.leftValid=in.rearValid=in.cobraCalibrated=true;
-  in.line.communicationValid=true;
-  for (int i=0;i<4;++i) { in.line.volts[i]=0.5; in.blackLevel[i]=0; }
-  return in;
-}
-void FreshTapeTick(TapeRoutineInput& in) {
-  in.motion.now+=in.motion.dt;
-  in.leftTime=in.rearTime=in.cobraTime=in.motion.now;
-}
-void AnchorTapeRoutine(TapeAlignmentRoutine& routine,TapeRoutineInput& in) {
-  routine.Enter(); in.motion.startRequested=true; routine.Update(in); in.motion.startRequested=false;
-  for (int i=0;i<3;++i) { FreshTapeTick(in); routine.Update(in); }
-  REQUIRE_ARENA(routine.NeedsPoseReset());
-  in.motion.pose=routine.GetReferencePose();
-  routine.ConfirmPoseReset(in.motion.now);
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::DriveToPoint);
-}
-void ReachTapeWaypoint(TapeAlignmentRoutine& routine,TapeRoutineInput& in) {
-  AnchorTapeRoutine(routine,in);
-  const auto target=routine.GetTarget();
-  in.motion.pose={target.x,target.y,0};
-  for (int tick=0;tick<30 && routine.GetState()==TapeAlignmentRoutine::State::DriveToPoint;++tick) {
-    FreshTapeTick(in); routine.Update(in);
-  }
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::SearchTape);
-}
-void TapeReferenceNeedsOnlyFreshValidRanges() {
-  RobotPose pose;
-  REQUIRE_ARENA(TapeAlignmentRoutine::PoseFromWalls(150,100,pose));
-  REQUIRE_ARENA(Near(pose.x_MM,210) && Near(pose.y_MM,273) && Near(pose.headingRad,0));
-  REQUIRE_ARENA(!TapeAlignmentRoutine::PoseFromWalls(90,100,pose));
-  REQUIRE_ARENA(!TapeAlignmentRoutine::PoseFromWalls(150,-1,pose));
-  REQUIRE_ARENA(!TapeAlignmentRoutine::PoseFromWalls(std::numeric_limits<double>::quiet_NaN(),100,pose));
-  TapeAlignmentRoutine routine; auto in=TapeInput(); routine.Enter();
-   in.motion.yawRateRadps=robot_geometry::Radians(1.5);
-  in.motion.startRequested=true; routine.Update(in); in.motion.startRequested=false;
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::Reference);
-  // A cached but fresh pair suffices; no stillness or post-Start count condition.
-  in.motion.now+=in.motion.dt; routine.Update(in);
-  REQUIRE_ARENA(routine.NeedsPoseReset());
-  REQUIRE_ARENA(Near(routine.GetReferencePose().x_MM,310));
-  REQUIRE_ARENA(Near(routine.GetReferencePose().y_MM,273));
-  in.motion.pose=routine.GetReferencePose(); routine.ConfirmPoseReset(in.motion.now);
-  FreshTapeTick(in); routine.Update(in);
-  REQUIRE_ARENA(routine.GetForwardMMps()>0 && routine.GetLeftMMps()>0);
-  routine.Abort();
-  REQUIRE_ARENA(!routine.IsRunning() && routine.GetForwardMMps()==0 && routine.GetYawRadps()==0);
-  in=TapeInput(); routine.Enter();
-  in.motion.startRequested=true; routine.Update(in); in.motion.startRequested=false;
-  in.leftValid=false;
-  for (int tick=0;tick<700;++tick) { FreshTapeTick(in); routine.Update(in); }
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::Reference);
-  REQUIRE_ARENA(routine.GetStatus()=="Waiting for left IR");
-  REQUIRE_ARENA(routine.GetForwardMMps()==0 && routine.GetLeftMMps()==0 && routine.GetYawRadps()==0);
-  in.leftValid=true; in.rearValid=false;
-  for (int tick=0;tick<700;++tick) { FreshTapeTick(in); routine.Update(in); }
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::Reference);
-  REQUIRE_ARENA(routine.GetStatus()=="Waiting for rear sonar");
-  in.rearValid=true; FreshTapeTick(in); in.rearTime=in.motion.now-1; routine.Update(in);
-  REQUIRE_ARENA(!routine.NeedsPoseReset());
-  FreshTapeTick(in); in.leftTime=in.motion.now-1; routine.Update(in);
-  REQUIRE_ARENA(!routine.NeedsPoseReset());
-  FreshTapeTick(in);
-  in.rearTime=in.motion.now-0.25; // independently fresh; no pairing restriction
-  routine.Update(in);
-  REQUIRE_ARENA(routine.NeedsPoseReset());
-}
-void TapeEqualityRequiresActualTapeAndStableStop() {
-  TapeAlignmentRoutine routine; auto in=TapeInput(); ReachTapeWaypoint(routine,in);
-  FreshTapeTick(in); routine.Update(in);
-  REQUIRE_ARENA(routine.GetLeftMMps()<0 && routine.GetForwardMMps()==0); // robot-right
-  REQUIRE_ARENA(std::fabs(routine.GetLeftMMps())<=tape_test_config::SCAN_ACCEL_MMPS2*in.motion.dt+1e-6);
-  REQUIRE_ARENA(routine.GetState()!=TapeAlignmentRoutine::State::VerifyTape); // white == white is not tape
-  for (int i=0;i<4;++i) { in.blackLevel[i]=1; in.line.volts[i]=4.5; }
-  FreshTapeTick(in); routine.Update(in);
-  REQUIRE_ARENA(routine.GetState()!=TapeAlignmentRoutine::State::VerifyTape); // all-black is not a centred stripe
-  in.blackLevel[0]=in.blackLevel[3]=0; in.line.volts[0]=in.line.volts[3]=0.5;
-  FreshTapeTick(in); routine.Update(in);
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::VerifyTape);
-  REQUIRE_ARENA(routine.GetForwardMMps()==0 && routine.GetLeftMMps()==0);
-  for (int tick=0;tick<6;++tick) { FreshTapeTick(in); routine.Update(in); }
-  REQUIRE_ARENA(routine.GetState()!=TapeAlignmentRoutine::State::Complete);
-  in.blackLevel[1]=0.5; in.line.volts[1]=2.5; // disturbed while settling: resume correction
-  FreshTapeTick(in); routine.Update(in);
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::CenterTape && routine.GetLeftMMps()<0);
-  in.blackLevel[1]=1; in.line.volts[1]=4.5;
-  for (int tick=0;tick<22;++tick) { FreshTapeTick(in); routine.Update(in); }
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::Complete && routine.GetLeftMMps()==0);
-}
-void TapeSensorWaitsRecoverAndGyroNoiseDoesNotBlockCompletion() {
-  TapeAlignmentRoutine routine; auto in=TapeInput();
-  in.cobraCalibrated=false; in.line.communicationValid=false;
-
-  ReachTapeWaypoint(routine,in); // Cobra is not required for reference/XY travel
-  for (int tick=0;tick<1100;++tick) { FreshTapeTick(in); routine.Update(in); }
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::SearchTape);
-  REQUIRE_ARENA(routine.GetStatus()=="Waiting for Cobra reading");
-  REQUIRE_ARENA(routine.GetForwardMMps()==0 && routine.GetLeftMMps()==0 && routine.GetYawRadps()==0);
-  in.cobraCalibrated=true; in.line.communicationValid=true;
-  FreshTapeTick(in); routine.Update(in);
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::SearchTape && routine.GetLeftMMps()<0);
-  in.blackLevel[0]=in.blackLevel[3]=0; in.blackLevel[1]=in.blackLevel[2]=1;
-  in.line.volts[0]=in.line.volts[3]=0.5; in.line.volts[1]=in.line.volts[2]=4.5;
-  in.motion.yawRateRadps=robot_geometry::Radians(1.5); // noisy stationary indication
-  in.bodyForwardMMps=30; // real translation still prevents completion
-  for (int tick=0;tick<25;++tick) { FreshTapeTick(in); routine.Update(in); }
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::VerifyTape);
-  in.bodyForwardMMps=0;
-  for (int tick=0;tick<25;++tick) { FreshTapeTick(in); routine.Update(in); }
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::Complete);
-  in=TapeInput(); routine.Enter(); in.rearValid=false;
-  in.motion.startRequested=true; routine.Update(in); in.motion.startRequested=false;
-  FreshTapeTick(in); routine.Update(in);
-  in.motion.stopRequested=true; FreshTapeTick(in); routine.Update(in);
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::Aborted);
-  REQUIRE_ARENA(routine.GetForwardMMps()==0 && routine.GetLeftMMps()==0);
-}
-void TapeLimitsAndCenterDirection() {
-  TapeAlignmentRoutine routine; auto in=TapeInput(); ReachTapeWaypoint(routine,in);
-  in.blackLevel[1]=0.2; in.blackLevel[2]=0.9; in.line.volts[1]=1.3; in.line.volts[2]=4.1;
-  FreshTapeTick(in); routine.Update(in);
-  REQUIRE_ARENA(routine.GetLeftMMps()<0); // more tape on CH2 -> right
-  in.blackLevel[1]=0.9; in.blackLevel[2]=0.2; in.line.volts[1]=4.1; in.line.volts[2]=1.3;
-  for (int tick=0;tick<8;++tick) { FreshTapeTick(in); routine.Update(in); }
-  REQUIRE_ARENA(routine.GetLeftMMps()>0); // more tape on CH1 -> left, after ramp reversal
-  in.motion.pose.x_MM+=tape_test_config::SCAN_MAX_TRAVEL_MM+1;
-  FreshTapeTick(in); routine.Update(in);
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::Fault && routine.GetLeftMMps()==0);
-  in=TapeInput(); ReachTapeWaypoint(routine,in);
-  in.motion.now+=tape_test_config::SCAN_TIMEOUT_S+1;
-  FreshTapeTick(in); routine.Update(in);
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::Fault);
-  in=TapeInput(); AnchorTapeRoutine(routine,in);
-  in.motion.stopRequested=true; FreshTapeTick(in); routine.Update(in);
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::Aborted && routine.GetForwardMMps()==0);
-}
-void TapeApproachSelectionAndSearchDirections() {
-  for (auto approach:{TapeApproach::FromLeft,TapeApproach::FromRight}) {
-    TapeAlignmentRoutine routine; auto in=TapeInput(); in.approach=approach;
-    ReachTapeWaypoint(routine,in);
-    const auto selected=routine.GetTarget();
-    REQUIRE_ARENA(selected.x==(approach==TapeApproach::FromLeft?220:580) && selected.y==500);
-    FreshTapeTick(in); routine.Update(in);
-    REQUIRE_ARENA(routine.GetApproach()==approach);
-    REQUIRE_ARENA(routine.GetLeftMMps()*(approach==TapeApproach::FromLeft?-1:1)>0);
-    // A second start cannot alter an active route's target or scan direction.
-    in.approach=approach==TapeApproach::FromLeft?TapeApproach::FromRight:TapeApproach::FromLeft;
-    in.motion.startRequested=true; FreshTapeTick(in); routine.Update(in);
-    in.motion.startRequested=false;
-    REQUIRE_ARENA(routine.GetApproach()==approach && routine.GetTarget().x==selected.x);
-    // Centering is a physical array error, so its sign NEVER flips with side.
-    in.blackLevel[1]=0.9; in.blackLevel[2]=0.2;
-    in.line.volts[1]=4.1; in.line.volts[2]=1.3;
-    for (int tick=0;tick<8;++tick) { FreshTapeTick(in); routine.Update(in); }
-    REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::CenterTape && routine.GetLeftMMps()>0);
-    for (int i=0;i<4;++i) { in.blackLevel[i]=0; in.line.volts[i]=0.5; }
-    for (int tick=0;tick<50;++tick) { FreshTapeTick(in); routine.Update(in); }
-    REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::SearchTape);
-    REQUIRE_ARENA(routine.GetLeftMMps()*(approach==TapeApproach::FromLeft?-1:1)>0);
-    // Stop takes priority even when a new start arrives in the same cycle.
-    in.motion.startRequested=in.motion.stopRequested=true; FreshTapeTick(in); routine.Update(in);
-    REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::Aborted);
-    REQUIRE_ARENA(routine.GetForwardMMps()==0 && routine.GetLeftMMps()==0 && routine.GetYawRadps()==0);
-  }
-}
-void TapeRoutineChecks() {
-  TapeReferenceNeedsOnlyFreshValidRanges(); TapeEqualityRequiresActualTapeAndStableStop();
-  TapeSensorWaitsRecoverAndGyroNoiseDoesNotBlockCompletion();
-  TapeApproachSelectionAndSearchDirections();
-}
-void WaypointSettlingDoesNotExpireProgressWatchdog() {
-  TapeAlignmentRoutine routine; auto in=TapeInput(); AnchorTapeRoutine(routine,in);
-  in.motion.pose={220,500,0};
-   in.bodyForwardMMps=30; // inside tolerance but still coasting
-  for (int tick=0;tick<130;++tick) { FreshTapeTick(in); routine.Update(in); }
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::DriveToPoint);
-  in.motion.pose={226.037002,486.136416,0}; // drifts outside the 10 mm tolerance
-   in.bodyForwardMMps=0;
-  for (int tick=0;tick<18;++tick) { FreshTapeTick(in); routine.Update(in); }
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::DriveToPoint);
-  REQUIRE_ARENA(routine.GetForwardMMps()>0); // correction was not killed by time spent stopped
-  in=TapeInput(); AnchorTapeRoutine(routine,in);
-  in.motion.pose={226.037002,486.136416,0};
-  for (int tick=0;tick<600 && routine.GetState()!=TapeAlignmentRoutine::State::Fault;++tick) {
-    FreshTapeTick(in); routine.Update(in); // genuine stall: commands have no encoder response
-  }
-  REQUIRE_ARENA(routine.GetState()==TapeAlignmentRoutine::State::Fault && routine.GetForwardMMps()==0);
-  REQUIRE_ARENA(routine.GetStatus().find("Waypoint correction stalled")!=std::string::npos);
-}
-
 void TitanOutputFloorPolarityAndQuantization() {
+  const double floor=wheel_drive_config::MIN_RUNNING_OUTPUT;
+  const int floorPercent=static_cast<int>(std::ceil(floor*100-1e-9));
   for (double cap:{0.01,0.15,0.159,0.25,0.9,1.0}) for (int n=-2000;n<=2000;++n) {
     const double demand=n/2000.0;
     const int percent=motor_output::TitanPercent(demand,cap);
@@ -450,15 +252,15 @@ void TitanOutputFloorPolarityAndQuantization() {
     REQUIRE_ARENA(motor_output::WheelTitanPercent(i,std::numeric_limits<double>::quiet_NaN(),0.9)==0);
     REQUIRE_ARENA(motor_output::WheelTitanPercent(i,0.4,0)==0);
     REQUIRE_ARENA(motor_output::WheelTitanPercent(i,1,0.25)==-25);
-    REQUIRE_ARENA(motor_output::WheelTitanPercent(i,0.000001,0.9)==-15);
-    REQUIRE_ARENA(motor_output::WheelTitanPercent(i,-0.04,0.9)==15);
-    REQUIRE_ARENA(motor_output::WheelTitanPercent(i,1,0.14999)==0);
-    for (double cap:{0.01,0.14999,0.15,0.159,0.25,0.9}) for (int n=-2000;n<=2000;++n) {
+    REQUIRE_ARENA(motor_output::WheelTitanPercent(i,0.000001,0.9)==-floorPercent);
+    REQUIRE_ARENA(motor_output::WheelTitanPercent(i,-0.04,0.9)==floorPercent);
+    REQUIRE_ARENA(motor_output::WheelTitanPercent(i,1,floor-0.00001)==0);
+    for (double cap:{0.01,floor-0.00001,floor,floor+0.009,0.25,0.9}) for (int n=-2000;n<=2000;++n) {
       const int percent=motor_output::WheelTitanPercent(i,n/2000.0,cap);
-      REQUIRE_ARENA(percent==0 || std::abs(percent)>=15);
+      REQUIRE_ARENA(percent==0 || std::abs(percent)>=floorPercent);
       REQUIRE_ARENA(std::abs(percent)<=static_cast<int>(std::floor(cap*100+1e-9)));
       REQUIRE_ARENA(static_cast<int>(std::fabs(motor_output::TitanSetArgument(percent)*100))==std::abs(percent));
-      if (n==0 || cap<0.15) REQUIRE_ARENA(percent==0);
+      if (n==0 || cap<floor) REQUIRE_ARENA(percent==0);
       else REQUIRE_ARENA(n*percent<0); // installed polarity, including tiny commands
     }
   }
@@ -469,7 +271,7 @@ void TitanOutputFloorPolarityAndQuantization() {
   REQUIRE_ARENA(localization_config::WHEEL_TITAN_PORT[0]==0 && localization_config::WHEEL_TITAN_PORT[1]==1 && localization_config::WHEEL_TITAN_PORT[2]==2);
   double sideways[3]={-0.01,0.02,-0.01};
   motor_output::PrepareAutonomousVector(sideways,0.9);
-  REQUIRE_ARENA(Near(sideways[0],-0.15) && Near(sideways[1],0.30) && Near(sideways[2],-0.15));
+  REQUIRE_ARENA(Near(sideways[0],-floor) && Near(sideways[1],2*floor) && Near(sideways[2],-floor));
   REQUIRE_ARENA(Near(sideways[0]+sideways[1]+sideways[2],0));
   double cancellation[3]={0.3,0.0003,-0.2997};
   motor_output::PrepareAutonomousVector(cancellation,0.9);
@@ -494,7 +296,7 @@ void TitanOutputFloorPolarityAndQuantization() {
     for (int i=0;i<3;++i) {
       const double electrical=motor_output::WheelTitanPercent(i,mapped.Output(i),0.9)/100.0;
       actual[i]=-electrical*localization_config::MAX_WHEEL_SPEED_MMPS;
-      const double runningSpeed=0.15*localization_config::MAX_WHEEL_SPEED_MMPS;
+      const double runningSpeed=floor*localization_config::MAX_WHEEL_SPEED_MMPS;
       floored[i]=std::fabs(expected[i])<=0.5?0:
           (expected[i]<0?-1:1)*std::max(runningSpeed,std::fabs(expected[i]));
     }
@@ -516,7 +318,7 @@ void FixedCobraRejectsDisconnectedAndInvalidReadings() {
   REQUIRE_ARENA(!check.VoltagesValid() && !check.ChannelReadingValid(2) && check.BlackLevel(1)==-1);
 }
 // Exercise the real mixer and whole-percent CAN conversion with independent
-// chassis equations. Motor lag and the real 15% electrical floor are included.
+// chassis equations. The configured electrical floor is included.
 NavigationInput MvpReference(GoalNavigationRoutine& nav) {
   NavigationInput in; in.driveOutputsZero=true; in.stoppedSince=0;
   in.motion={{950,900,0},0.1,0.02,true,false,false,0};
@@ -960,7 +762,6 @@ void RunActiveChecks() {
   RangeCorrectionsUseEachBeamHeadingAndMount(); UnusableAndCloseRangesNeverVetoMotion();
   StoppedGoalCorrectionRequiresFreshStationaryRange(); MvpCodeRouteInput(); StartUsesAvailableYWithoutWaitingForRearX();
   KnownPlacementRejectsOldPoseAndWrongWallReturns(); FinalCaptureCommandsNeutralBeforeVelocitySettles();
-  TapeRoutineChecks(); WaypointSettlingDoesNotExpireProgressWatchdog();
 }
 }
 #ifdef ARENA_TEST_STANDALONE

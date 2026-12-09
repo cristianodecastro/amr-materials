@@ -79,6 +79,7 @@ class LiftPositionController {
  public:
   constexpr void Stop() {
     active_=reached_=havePosition_=endpointContact_=false; output_=ramp_=velocity_=settledFor_=0; blockedJog_=0; status_="Lift stopped";
+    integral_.Reset();
   }
   constexpr void StopAt(double height) {
     Stop();
@@ -90,11 +91,12 @@ class LiftPositionController {
     }
     if (active_ && target==target_ && !reached_ && !endpointContact_) return true;
     target_=target; active_=true; reached_=endpointContact_=false; settledFor_=0; status_="Moving to lift height";
+    integral_.Reset();
     return true;
   }
   constexpr void Update(bool allowed,bool referenced,double position,bool upper,bool lower,double dt) {
     if (!allowed) { Stop(); return; }
-    if (!active_) { output_=ramp_=0; return; }
+    if (!active_) { output_=ramp_=0; integral_.Reset(); return; }
     if (!referenced || !Finite(position)) { Stop(); status_="Home lift first: calibrate or jog down"; return; }
     if (!StepValid(dt)) { Stop(); status_="Invalid lift control interval"; return; }
     if (upper && lower) { Stop(); status_="Both lift limits pressed"; return; }
@@ -105,6 +107,7 @@ class LiftPositionController {
     if (endpointContact_) {
       // Stop on first contact and never restart into a bouncing end switch.
       output_=ramp_=velocity_=0; havePosition_=false;
+      integral_.Reset();
       settledFor_=endpointPressed?settledFor_+step:0;
       reached_=endpointPressed && settledFor_>=lift_config::POSITION_SETTLE_S;
       status_=reached_?"Lift endpoint reached":(topTarget?"Upper switch contacted":"Bottom switch contacted");
@@ -123,6 +126,7 @@ class LiftPositionController {
         (bottomTarget?(measuredError<-endpointError?measuredError:-endpointError):measuredError);
     if (!topTarget && !bottomTarget && Abs(error)<=lift_config::POSITION_TOLERANCE_MM) {
       output_=ramp_=0; settledFor_+=step;
+      integral_.Reset();
       status_="Lift settling at target";
       if (settledFor_>=lift_config::POSITION_SETTLE_S) {
         reached_=true; status_="Lift target reached";
@@ -134,15 +138,19 @@ class LiftPositionController {
       Stop(); status_=error>0?"Upper limit reached":"Bottom limit reached"; return;
     }
     // Velocity feedback damps approach; it never commands travel away from the
-    // target just to brake. No integral or assumed lift dynamic model is used.
-    double desired=lift_config::POSITION_KP*error-lift_config::VELOCITY_KD*velocity_;
-    if (desired*error<0) desired=0;
+    // target just to brake. I is bounded and freezes against the duty cap.
+    const double base=lift_config::POSITION_KP*error-lift_config::VELOCITY_KD*velocity_;
+    const double cap=error>0?lift_config::UP_OUTPUT:lift_config::DOWN_OUTPUT;
+    double desired=base+integral_.Update(error,step,lift_config::POSITION_KI,
+        lift_config::POSITION_I_LIMIT_OUTPUT,base,cap);
+    if (desired*error<=0) { desired=0; integral_.Reset(); }
     ApplyRamp(desired,step,upper,lower);
     status_="Moving to lift height";
   }
   // Unreferenced manual jogging permits finding bottom without inventing Z=0.
   constexpr void JogUnreferenced(bool allowed,int direction,bool upper,bool lower,double dt) {
     active_=reached_=false; havePosition_=false;
+    integral_.Reset();
     if (!allowed || !StepValid(dt) || !direction || (upper && lower)) { Stop(); return; }
     if (blockedJog_!=direction) blockedJog_=0;
     if ((direction>0 && upper) || (direction<0 && lower)) blockedJog_=direction;
@@ -184,6 +192,7 @@ class LiftPositionController {
   }
   double target_=lift_config::DEFAULT_HEIGHT_MM,output_=0,ramp_=0,velocity_=0,previousPosition_=0,settledFor_=0;
   bool active_=false,reached_=false,havePosition_=false,endpointContact_=false;
+  IntegralCorrection integral_;
   int blockedJog_=0;
   const char* status_="Lift stopped";
 };
@@ -325,8 +334,8 @@ inline double TitanSetArgument(int percent) {
   return percent<0?-magnitude:magnitude;
 }
 // Autonomous low-speed vectors must keep their wheel ratios where possible:
-// e.g. lateral travel needs 15/30/15, not three independent 15% floors. Bound
-// the common increase to 30% peak so a nearly cancelled wheel cannot boost a
+// e.g. at a 20% floor lateral travel needs 20/40/20 to preserve its ratios. Bound
+// the common increase to VECTOR_PEAK_FLOOR_MULTIPLIER * floor so a tiny wheel cannot boost a
 // larger command all the way to the electrical cap. Teleop does not call this.
 static_assert(wheel_drive_config::AUTO_NEUTRAL_WHEEL_RATIO>=0 && wheel_drive_config::AUTO_NEUTRAL_WHEEL_RATIO<0.5,
               "Autonomous neutral-wheel ratio must preserve the 1:2 lateral wheel pattern");
@@ -338,7 +347,7 @@ inline constexpr void PrepareAutonomousVector(double (&output)[3],double cap) {
   }
   if (peak==0 || !std::isfinite(cap) || cap<=0) return;
   // Keep approximately neutral wheels off BEFORE common floor scaling; e.g.
-  // [0.2,0.002,-0.2] must not become [0.3,0.15,-0.3]. This deadband is a
+  // a nearly cancelled wheel must not become an active minimum-duty wheel. This is a
   // shared vector rule, not a port-specific trim. Teleop never calls it.
   for (auto& x:output) {
     if (std::fabs(x)<wheel_drive_config::AUTO_NEUTRAL_WHEEL_RATIO*peak) x=0;

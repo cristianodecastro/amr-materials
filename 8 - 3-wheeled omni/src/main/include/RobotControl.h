@@ -157,7 +157,7 @@ class Localization {
   StationaryYawCorrection stationaryYaw_;
   double headingYawDeg_=0;
 };
-// Project 8: manual driving and one explicit-start sensor/tape test.
+// Project 8: manual driving, position route and operator-started line alignment.
 class RobotSubsystem : public frc2::SubsystemBase {
  public:
   RobotSubsystem();
@@ -183,13 +183,11 @@ class RobotSubsystem : public frc2::SubsystemBase {
   void UpdateTeleopServos();
   void UpdateTeleopDrive(double dt);
   void UpdateSonarPoll(double now);
-  void UpdateTapeRoutine(double now,double dt,bool startLeft,bool startRight,bool stop);
   NavigationInput NavigationSample(double now,double dt,bool referenceOnly=false);
   void UpdateNavigation(double now,double dt,bool reference=false);
 
   Hardware hardware_;
   Localization localization_{&hardware_};
-  TapeAlignmentRoutine tapeRoutine_;
   GoalNavigationRoutine navigation_;
   enum class PositionStage { Idle, WaitingLift, InitialReference, Next, Driving, AwaitingTask,
     PreparingTape, Scan, FinalReference, Retreat, Lowering, Complete, Stopped };
@@ -199,10 +197,8 @@ class RobotSubsystem : public frc2::SubsystemBase {
   int activePosition_=-1;
   double positionStageTime_=0;
   std::string positionStatus_="Route is configured in RobotConfig.h; enable Autonomous, then Run";
-  bool navigationSelected_=false;
   nt::NetworkTableEntry nextTask_,goToGoal_,stopNavigation_;
 
-  nt::NetworkTableEntry startTapeLeft_,startTapeRight_,stopTape_;
   bool autonomousSession_=false;
   std::string routineNotice_;
   frc::Joystick driver_{localization_config::DRIVER_JOYSTICK_PORT};
