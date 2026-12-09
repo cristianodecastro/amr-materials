@@ -71,8 +71,16 @@ void YawRateUsesSensorSampleTime() {
   const double actualDps=rate.Update(1.2,1020);
   HeadingMotionControl corrected,legacyUnits;
   const double error=robot_geometry::Radians(5),old=robot_geometry::Radians(10);
-  REQUIRE_ARENA(corrected.Request(error,old,robot_geometry::Radians(actualDps),0.02)==0);
-  REQUIRE_ARENA(legacyUnits.Request(error,old,robot_geometry::Radians(1.2),0.02)>0);
+  const double fast=corrected.Request(error,old,robot_geometry::Radians(actualDps),0.02);
+  const double slow=legacyUnits.Request(error,old,robot_geometry::Radians(1.2),0.02);
+  REQUIRE_ARENA(fast<=slow+1e-9); // enabled positive rate feedback can only reduce turn power
+  if (navigation_config::HEADING_KI==0 && heading_control_config::HOLD_YAW_RATE_DAMPING==0 &&
+      heading_control_config::HOLD_BRAKE_RESPONSE_S==0) {
+    for (double dps:{-60.0,0.0,60.0}) {
+      HeadingMotionControl angleOnly;
+      REQUIRE_ARENA(Near(angleOnly.Request(error,old,robot_geometry::Radians(dps),0.02),slow));
+    }
+  }
 }
 void FixedCobraReferencesNeedNoCalibration() {
   const double white[4]={2.172852,1.005859,1.257324,2.868652};
@@ -451,11 +459,15 @@ void MinimumYawAndStationaryCorrectionChecks() {
   HeadingMotionControl yaw;
   const double minimum=navigation_config::MIN_YAW_RATE_RADPS,maximum=navigation_config::MAX_YAW_RATE_RADPS;
   const double tolerance=heading_control_config::HEADING_TOLERANCE_RAD;
-  REQUIRE_ARENA(Near(yaw.Request(robot_geometry::Radians(2),0,0,0.02,tolerance,1,maximum,minimum),minimum));
+  const double withoutRate=yaw.Request(robot_geometry::Radians(2),0,0,0.02,tolerance,1,maximum,minimum,0);
+  REQUIRE_ARENA(withoutRate>0 && withoutRate>=minimum && withoutRate<=maximum);
   yaw.Reset();
   REQUIRE_ARENA(yaw.Request(robot_geometry::Radians(0.5),minimum,0,0.02,tolerance,1,maximum,minimum)==0);
   yaw.Reset();
-  REQUIRE_ARENA(yaw.Request(robot_geometry::Radians(2),minimum,robot_geometry::Radians(40),0.02,tolerance,1,maximum,minimum)==0);
+  const double withRate=yaw.Request(robot_geometry::Radians(2),0,robot_geometry::Radians(40),0.02,tolerance,1,maximum,minimum,0);
+  REQUIRE_ARENA(withRate<=withoutRate+1e-9);
+  if (heading_control_config::HOLD_YAW_RATE_DAMPING==0 && heading_control_config::HOLD_BRAKE_RESPONSE_S==0)
+    REQUIRE_ARENA(Near(withRate,withoutRate));
   StationaryYawCorrection correction;
   double counts[3]={};
   correction.Update(0,0,counts,true,true);

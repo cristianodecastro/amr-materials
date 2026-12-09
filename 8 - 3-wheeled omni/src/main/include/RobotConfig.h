@@ -25,11 +25,16 @@ static constexpr bool SET_INITIAL_HEADING=true; // false keeps the current gyro 
 static constexpr Waypoint ROUTE[]={WEST_CLEARANCE,STORAGE_LEFT,TS1};
 static constexpr unsigned ROUTE_COUNT=sizeof(ROUTE)/sizeof(ROUTE[0]);
 // After ROUTE, wait for Next task before scanning and centring on tape.
-static constexpr double SCAN_SPEED_MMPS=60,SCAN_ACCEL_MMPS2=80;
+// Maximum requested robot-right tape-seeking speed (mm/s). Raise to seek faster;
+// partial-tape PI may request less, and the PWM floor can dominate low requests.
+static constexpr double SCAN_SPEED_MMPS=60;
+// Tape speed ramp (mm/s^2). Raise to accelerate faster; lower for a gentler start.
+static constexpr double SCAN_ACCEL_MMPS2=80;
 static constexpr double SCAN_CROSS_MAX_MMPS=30,SCAN_CROSS_DEADBAND_MM=10;
 static constexpr double SCAN_MAX_TRAVEL_MM=300,SCAN_TIMEOUT_S=20;
 static constexpr double TAPE_BLACK_LEVEL=0.55;
 static constexpr unsigned TAPE_CHANNEL_MASK=0xF;
+// Minimum nonzero tape speed request (mm/s); lower softens approach above the PWM floor.
 static constexpr double CENTER_MIN_SPEED_MMPS=30;
 // Observed centred pattern: ALL four channels near their black calibration
 // (4.997559 V, displayed as 4.998 V). This is a voltage tolerance, not a gain.
@@ -56,81 +61,81 @@ static constexpr double BACKWARD_AFTER_TAPE_MM=150,LIFT_AFTER_TAPE_MM=10;
 
 // AUTONOMOUS XY AND HEADING: route travel, final approach, retreat.
 namespace navigation_config {
-// XY request = KP * position error(mm) + bounded I, then acceleration/braking
-// limits apply. Units: KP 1/s; KI 1/s^2; I limit mm/s. Intermediate guides retain
-// their nonzero pass speed instead of slowing to zero at each guide.
-static constexpr double POSITION_KP=1.5,POSITION_KI=0.02,POSITION_I_LIMIT_MMPS=10;
-// Units: (rad/s)/rad = 1/s. Larger = stronger yaw correction; reduce if hunting.
-// This is the ONE heading gain pair for navigation AND line alignment. Teleop
-// yaw is stick-controlled and does not acquire an automatic heading controller.
-static constexpr double HEADING_KP=1.0,HEADING_KI=0.02;
-// Maximum I contribution to requested yaw; degrees/s converted once below.
+// XY speed per mm of error (1/s); raise for stronger position correction.
+static constexpr double POSITION_KP=1.5;
+// XY error accumulation (1/s^2); raise for persistent error, at risk of overshoot.
+static constexpr double POSITION_KI=0.02;
+// Maximum XY integral contribution (mm/s); lower to limit stored correction.
+static constexpr double POSITION_I_LIMIT_MMPS=10;
+
+// Angle-error gain (1/s); lower for gentler turning, higher for stronger turning.
+static constexpr double HEADING_KP=1.0;
+// Heading integral gain (1/s^2); 0 isolates angle P. Former value: 0.02.
+static constexpr double HEADING_KI=0;
+// Heading integral cap (deg/s); increasing matters only when HEADING_KI > 0.
 static constexpr double HEADING_I_LIMIT_DPS=10;
+// Derived integral cap in rad/s; tune HEADING_I_LIMIT_DPS, not this conversion.
 static constexpr double HEADING_I_LIMIT_RADPS=HEADING_I_LIMIT_DPS*robot_geometry::PI/180;
-// Fraction 0..1 of a new stable wall-bias observation accepted per update.
-// Larger = faster sensor assistance, more sensitivity to noise. Still bounded
-// by WALL_MAX_STEP_MM; global odometry is only corrected while stopped.
+
+// Stable wall-bias blend (0..1); higher reacts faster but passes more range noise.
 static constexpr double WALL_BLEND=0.25;
 }
 
-// HEADING RATE DAMPING: shared by navigation and line alignment.
+// HEADING RATE CONTRIBUTIONS: temporarily off for the angle-only experiment.
+// Gyro measurements remain real for odometry, stop detection and fault checks.
 namespace heading_control_config {
-// Dimensionless yaw-rate damping shared by navigation and tape heading control:
-// yaw request = KP * angle error(rad) + I - damping * measured yaw rate(rad/s).
-// Larger = less drive while already turning toward the goal; too large can
-// release power too early. This does not steer Teleop.
-static constexpr double HOLD_YAW_RATE_DAMPING=0.35;
+// Yaw-rate damping; 0 removes rate feedback. Raise to add damping (formerly 0.35).
+static constexpr double HOLD_YAW_RATE_DAMPING=0;
+// Rate-based coast horizon (s); 0 disables that predictor. Raise to release power
+// earlier when turning toward the target (formerly 0.18).
+static constexpr double HOLD_BRAKE_RESPONSE_S=0;
 }
 
-// NEXT TASK: tape centring after the position route (Navigation tab).
+// NEXT TASK: one rightward tape-coverage speed controller, plus cross-track hold.
 namespace position_driver_config {
-// Units: (mm/s)/mm = 1/s. Holds the forward coordinate during sideways scanning.
-// Larger = stronger cross-track correction, capped by SCAN_CROSS_MAX_MMPS.
-// Cross-track PI holds the robot's forward coordinate; it does not measure tape
-// balance. Units: KP 1/s, KI 1/s^2, I limit mm/s.
-static constexpr double SCAN_CROSS_KP=1,SCAN_CROSS_KI=0.10,SCAN_CROSS_I_LIMIT_MMPS=10;
-// Units: mm/s per normalized black-coverage deficit of the weakest channel.
-// Larger = faster approach until all channels match black. This PI controls
-// SPEED ONLY: the tape approach always moves robot-right, never robot-left.
-// CENTER_MIN_SPEED_MMPS and SCAN_SPEED_MMPS bound the resulting request.
+// Forward cross-track speed per mm of drift (1/s); higher corrects drift harder.
+static constexpr double SCAN_CROSS_KP=1;
+// Cross-track error accumulation (1/s^2); higher removes persistent drift faster.
+static constexpr double SCAN_CROSS_KI=0.10;
+// Cross-track integral cap (mm/s); lower limits accumulated forward correction.
+static constexpr double SCAN_CROSS_I_LIMIT_MMPS=10;
+
+// Rightward speed per coverage deficit (mm/s); raise for faster partial-tape
+// approach, still capped by SCAN_SPEED_MMPS. This cannot reverse direction.
 static constexpr double CENTER_KP_MMPS=100;
-// The ONLY tape-centring KI: mm/s per (normalized coverage deficit * seconds).
-// Larger = stronger approach effort for persistent incomplete coverage. I clears
-// on full coverage, tape loss, invalid data and when the task ends.
-static constexpr double CENTER_KI_MMPS=10,CENTER_I_LIMIT_MMPS=15;
+// Coverage error accumulation (mm/s per deficit-second); higher adds approach effort.
+static constexpr double CENTER_KI_MMPS=10;
+// Tape speed integral cap (mm/s); lower limits accumulated approach effort.
+static constexpr double CENTER_I_LIMIT_MMPS=15;
 }
 
-// Z LIFT: shared normal height control in Teleop and Autonomous; calibration
-// uses fixed duties instead and is unaffected by these gains.
+// Z LIFT: shared normal positioning; fixed-duty calibration bypasses these gains.
 namespace lift_config {
-// PWM fraction per mm of height error (0.015 = 1.5 percentage points per mm).
-// Larger = stronger position correction, still capped by UP/DOWN_OUTPUT.
+// Lift PWM fraction per mm of error; higher commands more effort for the same error.
 static constexpr double POSITION_KP=0.015;
-// PWM fraction per (mm * seconds). Maximum accumulated contribution is 0.05
-// (five PWM percentage points), independent of the calibration duty settings.
-static constexpr double POSITION_KI=0.001,POSITION_I_LIMIT_OUTPUT=0.05;
-// PWM fraction per (mm/s). Output = KP * error + I - VELOCITY_KD * speed.
-// Larger = more damping while approaching the requested height.
+// Lift PWM fraction per mm-second; higher helps persistent height error but may overshoot.
+static constexpr double POSITION_KI=0.001;
+// Lift integral cap in PWM fraction; 0.05 permits five extra percentage points.
+static constexpr double POSITION_I_LIMIT_OUTPUT=0.05;
+// Lift speed damping (PWM per mm/s); higher releases effort sooner during approach.
 static constexpr double VELOCITY_KD=0.001;
-// Seconds. Filters encoder-derived lift speed before applying the damping.
+// Lift velocity filter time (s); higher smooths speed more but adds damping delay.
 static constexpr double VELOCITY_FILTER_S=0.08;
 }
 
-// DRIVE SPEED DISPLAY/MONITORING: encoders do not trim individual wheel PWM.
+// DRIVE SPEED MONITORING: these encoders do not trim individual wheel PWM.
 namespace wheel_drive_config {
-// Seconds. Larger = steadier measured wheel speed, with more monitoring lag.
+// Wheel-speed filter time (s); higher steadies the display but adds monitoring lag.
 static constexpr double SPEED_FILTER_S=0.060;
 }
 
-// TELEOP POSE DISPLAY ONLY: these do not steer motors or feed Autonomous XY/yaw.
+// TELEOP POSE DISPLAY ONLY: these do not steer or feed autonomous odometry.
 namespace teleop_odometry_config {
-// Fraction 0..1 weighting the acceleration-predicted velocity versus encoders
-// at the nominal control period. Larger = more accelerometer influence/noise.
+// Acceleration-predicted velocity weight (0..1); higher adds accelerometer influence/noise.
 static constexpr double ACCEL_VELOCITY_BLEND=0.15;
-// Seconds. Larger = slower tracking of accelerometer bias while stationary.
+// Stationary accelerometer-bias filter time (s); higher adapts to bias more slowly.
 static constexpr double ACCEL_BIAS_TRACK_TAU_S=0.75;
-// Fraction 0..1 correcting the displayed gyro-rate prediction toward navX yaw
-// each update. Larger = faster tracking of the reported absolute yaw.
+// Displayed yaw correction weight (0..1); higher tracks navX yaw more quickly.
 static constexpr double YAW_AHRS_CORRECTION=0.25;
 }
 static_assert(navigation_config::POSITION_KP>0 && navigation_config::POSITION_KI>=0 &&
@@ -328,7 +333,8 @@ static constexpr double HOLD_HEADING_DEADBAND_DEG=0.25;
 static constexpr double HOLD_HEADING_DEADBAND_RAD=HOLD_HEADING_DEADBAND_DEG*robot_geometry::PI/180;
 static constexpr double HOLD_YAW_ACCEL_DPS2=90; // Auto heading only; Teleop keeps its own ramp
 static constexpr double HOLD_YAW_ACCEL_RADPS2=HOLD_YAW_ACCEL_DPS2*robot_geometry::PI/180;
-static constexpr double HOLD_BRAKE_RESPONSE_S=0.18,HOLD_RECHECK_S=0.060;
+// Minimum neutral recheck interval after releasing turn power (s); longer reduces rapid retries.
+static constexpr double HOLD_RECHECK_S=0.060;
 static constexpr double HOLD_RECHECK_WINDOW_DEG=2,HOLD_HEADING_MAX_YAW_DPS=20;
 static constexpr double HOLD_RECHECK_WINDOW_RAD=HOLD_RECHECK_WINDOW_DEG*robot_geometry::PI/180;
 static constexpr double HOLD_HEADING_MAX_YAW_RADPS=HOLD_HEADING_MAX_YAW_DPS*robot_geometry::PI/180;

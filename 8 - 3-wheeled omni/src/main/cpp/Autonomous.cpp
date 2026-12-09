@@ -12,7 +12,9 @@ double HeadingMotionControl::Request(double error,double oldYaw,double measuredY
   const double toward=(error<0?-1:1)*measuredYaw;
   // Stop applying turning power BEFORE coasting carries us through the
   // reference. A zero correction stays exactly zero through the output path.
-  const bool coastingToward=toward>robot_geometry::Radians(at::STATIONARY_YAW_DPS) &&
+  // Zero horizon disables ALL rate-based coasting influence, including dt.
+  // Keep the measured rate intact for odometry and independent safety checks.
+  const bool coastingToward=at::HOLD_BRAKE_RESPONSE_S>0 && toward>robot_geometry::Radians(at::STATIONARY_YAW_DPS) &&
       toward*(at::HOLD_BRAKE_RESPONSE_S+dt)>=std::fabs(error)-deadband;
   const double limit=maxYaw;
   const double base=error*gain-measuredYaw*at::HOLD_YAW_RATE_DAMPING;
