@@ -346,16 +346,27 @@ constexpr bool TapeCenterAndRetreatGeometry() {
   const double partial[4]={white[0],4.998,4.998,white[3]},invalid[4]={4.998,4.998,4.998,-1};
   const double below[4]={4.998,4.998,4.998,
       cobra_config::COBRA_TAPE_V[3]-position_driver_config::CENTER_BLACK_TOLERANCE_V-0.01};
-  const double left[4]={0.9,0.9,0,0},right[4]={0,0,0.9,0.9}; // normalized steering input
+  const double left[4]={0.9,0.9,0,0},right[4]={0,0,0.9,0.9},covered[4]={1,1,1,1};
   if (TapeSearchController::Centered(white,true) || TapeSearchController::Centered(partial,true) ||
       TapeSearchController::Centered(allOnTape,false) || TapeSearchController::Centered(invalid,true) ||
       !TapeSearchController::Centered(allOnTape,true) || TapeSearchController::Centered(below,true) ||
-      TapeSearchController::BalanceError(left)<=0 ||
-      TapeSearchController::BalanceError(right)>=0) return false;
+      TapeSearchController::CoverageError(left)!=TapeSearchController::CoverageError(right) ||
+      TapeSearchController::CoverageError(left)<=0 || TapeSearchController::CoverageError(covered)!=0) return false;
   // Algebraic frame checks only: no robot dynamics or trajectory simulation.
   const double distance=position_driver_config::BACKWARD_AFTER_TAPE_MM;
   for (double heading:{0.0,-90.0,90.0,180.0}) {
     const RobotPose start={1000,1000,heading*robot_geometry::PI/180};
+    for (double correction:{-30.0,0.0,30.0}) {
+      const double speed=position_driver_config::SCAN_SPEED_MMPS;
+      const auto request=TapeSearchController::RightwardRequest(speed,correction);
+      if (request.y!=-speed || request.x!=correction) return false;
+      const double angle=start.headingRad+robot_geometry::PI/2;
+      const double worldX=std::cos(angle)*request.x-std::sin(angle)*request.y;
+      const double worldY=std::sin(angle)*request.x+std::cos(angle)*request.y;
+      // Independent arena right-vector projection; forward correction cannot
+      // turn a rightward scan into leftward motion at any cardinal heading.
+      if (std::fabs(worldX*std::cos(start.headingRad)+worldY*std::sin(start.headingRad)-speed)>1e-6) return false;
+    }
     const auto target=navigation_detail::BackwardGoal(start,distance);
     if (std::fabs(std::hypot(target.x_MM-start.x_MM,target.y_MM-start.y_MM)-distance)>1e-6 ||
         target.headingRad!=start.headingRad) return false;
@@ -406,6 +417,26 @@ constexpr bool AutonomousNeutralWheelDoesNotCauseSteering() {
 }
 static_assert(AutonomousNeutralWheelDoesNotCauseSteering(),
               "Near-neutral Auto wheels stay off; forward, lateral and yaw retain the configured minimum and ratios");
+
+constexpr bool RotationFloorIsScopedAndAppliedTwice() {
+  const double turnFloor=wheel_drive_config::AUTO_ROTATION_MIN_RUNNING_OUTPUT;
+  const double driveFloor=wheel_drive_config::MIN_RUNNING_OUTPUT;
+  if (motor_output::DriveMinimumOutput(true,0,0,0.1)!=turnFloor ||
+      motor_output::DriveMinimumOutput(false,0,0,0.1)!=driveFloor ||
+      motor_output::DriveMinimumOutput(true,30,0,0.1)!=driveFloor ||
+      motor_output::DriveMinimumOutput(true,0,30,0.1)!=driveFloor) return false;
+  double yaw[3]={0.001,0.001,0.001};
+  motor_output::PrepareAutonomousVector(yaw,0.9,turnFloor);
+  const int expected=static_cast<int>(std::ceil(turnFloor*100-1e-9));
+  for (int wheel=0;wheel<3;++wheel) {
+    if (std::fabs(yaw[wheel]-turnFloor)>1e-9 ||
+        std::abs(motor_output::WheelTitanPercent(wheel,yaw[wheel],0.9,turnFloor))!=expected ||
+        motor_output::WheelTitanPercent(wheel,0,0.9,turnFloor)!=0 ||
+        motor_output::WheelTitanPercent(wheel,0.1,turnFloor-0.01,turnFloor)!=0) return false;
+  }
+  return true;
+}
+static_assert(RotationFloorIsScopedAndAppliedTwice(),"Only Auto rotation-only gets the gentler floor, at vector scaling and the final electrical boundary; neutral/caps still win");
 
 static_assert(!LiftController::FrontSonarClear(false,150,false,false) &&
               !LiftController::FrontSonarClear(true,118.9,false,false) &&

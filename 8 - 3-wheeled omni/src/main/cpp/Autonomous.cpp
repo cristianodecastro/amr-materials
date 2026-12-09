@@ -57,9 +57,9 @@ std::string HeadingMotionControl::CheckFeedback(double previousRequest,double me
 
 void TapeSearchController::Start(const RobotPose& pose,double now) {
   startPose_=pose; started_=now; activeTime_=travel_=forward_=left_=yaw_=0;
-  running_=true; found_=fault_=acquired_=false; heading_.Reset();
+  running_=true; found_=fault_=false; heading_.Reset();
   centerIntegral_.Reset(); crossIntegral_.Reset();
-  centeredSince_=lostSince_=-1;
+  centeredSince_=-1;
   status_="Searching robot-right for all four channels on tape";
 }
 void TapeSearchController::Abort() {
@@ -76,7 +76,7 @@ void TapeSearchController::Update(const MotionInput& m,const double (&levels)[4]
     Fail("Tape centring: control/IMU unavailable - stopped"); return;
   }
   travel_=std::hypot(m.pose.x_MM-startPose_.x_MM,m.pose.y_MM-startPose_.y_MM);
-  const bool fresh=valid && std::isfinite(stamp) && stamp>=started_ && stamp<=m.now &&
+  const bool fresh=valid && line.communicationValid && std::isfinite(stamp) && stamp>=started_ && stamp<=m.now &&
       m.now-stamp<=localization_config::SENSOR_STALE_S;
   if (!fresh) {
     heading_.Reset(); centerIntegral_.Reset(); crossIntegral_.Reset();
@@ -94,9 +94,11 @@ void TapeSearchController::Update(const MotionInput& m,const double (&levels)[4]
   yaw_=heading_.Request(headingError,oldYaw,m.yawRateRadps,step,heading_control_config::HEADING_TOLERANCE_RAD);
   if (Centered(line.volts,line.communicationValid)) {
     centerIntegral_.Reset(); crossIntegral_.Reset();
-    // Neutral XY first, then verify fresh tape readings while physically still.
+    // Once all four are on black, verify at true neutral: no heading hold may
+    // rotate the array off the tape during this stopped observation window.
+    yaw_=0; heading_.Reset();
     status_="All four channels on tape; stopping and verifying";
-    if (stationary && std::fabs(headingError)<=heading_control_config::HEADING_TOLERANCE_RAD) {
+    if (stationary) {
       if (centeredSince_<0) centeredSince_=m.now;
       if (stamp>=centeredSince_ && stamp-centeredSince_>=position_driver_config::CENTER_SETTLE_S) {
         found_=true; running_=false; yaw_=0; heading_.Reset();
@@ -109,29 +111,16 @@ void TapeSearchController::Update(const MotionInput& m,const double (&levels)[4]
   if (travel_>=position_driver_config::SCAN_MAX_TRAVEL_MM || activeTime_>=position_driver_config::SCAN_TIMEOUT_S) {
     Fail("Tape not centred within scan distance/time - stopped"); return;
   }
-  const int detected=DetectedChannel(levels,true);
-  if (detected>=0) { acquired_=true; lostSince_=-1; }
-  else if (acquired_) {
-    if (lostSince_<0) lostSince_=m.now;
-    if (m.now-lostSince_>=position_driver_config::TAPE_LOST_S) acquired_=false;
-  }
+  const bool tapeVisible=DetectedChannel(levels,true)>=0;
   double rightward=position_driver_config::SCAN_SPEED_MMPS;
-  if (acquired_) {
-    const double low=*std::min_element(levels,levels+4),high=*std::max_element(levels,levels+4);
-    const double error=BalanceError(levels);
-    if (high-low>=position_driver_config::CENTER_MIN_CONTRAST && std::fabs(error)>=1e-6) {
-      const double base=error*position_driver_config::CENTER_KP_MMPS;
-      const double correction=centerIntegral_.Update(error,step,position_driver_config::CENTER_KI_MMPS,
-          position_driver_config::CENTER_I_LIMIT_MMPS,base,position_driver_config::SCAN_SPEED_MMPS);
-      const double magnitude=std::min(position_driver_config::SCAN_SPEED_MMPS,
-          std::max(position_driver_config::CENTER_MIN_SPEED_MMPS,std::fabs(base+correction)));
-      // Positive balance means the tape is left of centre, so move left to follow it.
-      rightward=error>0?-magnitude:magnitude;
-    } else {
-      // Equal partial levels cannot identify centre. Continue robot-right
-      // instead of stopping forever at the old CH1/CH2-only pattern.
-      centerIntegral_.Reset();
-    }
+  if (tapeVisible) {
+    // Coverage deficit is nonnegative. PI varies speed but cannot request left.
+    const double error=CoverageError(levels);
+    const double base=error*position_driver_config::CENTER_KP_MMPS;
+    const double integral=centerIntegral_.Update(error,step,position_driver_config::CENTER_KI_MMPS,
+        position_driver_config::CENTER_I_LIMIT_MMPS,base,position_driver_config::SCAN_SPEED_MMPS);
+    rightward=std::min(position_driver_config::SCAN_SPEED_MMPS,
+        std::max(position_driver_config::CENTER_MIN_SPEED_MMPS,base+integral));
   } else centerIntegral_.Reset();
   // Hold the starting heading and forward coordinate while scanning laterally.
   const double startAngle=robot_geometry::ArenaAngle(startPose_.headingRad);
@@ -144,13 +133,12 @@ void TapeSearchController::Update(const MotionInput& m,const double (&levels)[4]
         position_driver_config::SCAN_CROSS_I_LIMIT_MMPS,base,position_driver_config::SCAN_CROSS_MAX_MMPS);
     correction=std::max(-position_driver_config::SCAN_CROSS_MAX_MMPS,std::min(position_driver_config::SCAN_CROSS_MAX_MMPS,base+integral));
   } else crossIntegral_.Reset();
-  const double worldX=std::sin(startAngle)*rightward+std::cos(startAngle)*correction;
-  const double worldY=-std::cos(startAngle)*rightward+std::sin(startAngle)*correction;
-  const double angle=robot_geometry::ArenaAngle(m.pose.headingRad);
-  const double wantedForward=std::cos(angle)*worldX+std::sin(angle)*worldY;
-  const double wantedLeft=-std::sin(angle)*worldX+std::cos(angle)*worldY;
+  // Robot-relative right at EVERY arena heading. Forward correction remains
+  // independent and can never change the sign of the lateral request.
+  const auto request=RightwardRequest(rightward,correction);
+  const double wantedForward=request.x,wantedLeft=request.y;
   const double df=wantedForward-oldForward,dl=wantedLeft-oldLeft,change=std::hypot(df,dl);
   const double fraction=change>0?std::min(1.0,position_driver_config::SCAN_ACCEL_MMPS2*step/change):1;
   forward_=oldForward+df*fraction; left_=oldLeft+dl*fraction;
-  status_=acquired_?"Centring on tape; holding arrival heading":"Scanning robot-right; holding arrival heading";
+  status_=tapeVisible?"Approaching tape robot-right; awaiting all four black":"Scanning robot-right; holding arrival heading";
 }

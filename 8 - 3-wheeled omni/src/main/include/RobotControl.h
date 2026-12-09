@@ -30,7 +30,8 @@ class Hardware {
   void ResetDriveEncoders();
   double GetWheelEncoderRaw(int wheel);
   void SetWheelPwm(int wheel, double output,
-                   double maxOutput=localization_config::TELEOP_MAX_MOTOR_OUTPUT);
+                   double maxOutput=localization_config::TELEOP_MAX_MOTOR_OUTPUT,
+                   double runningFloor=wheel_drive_config::MIN_RUNNING_OUTPUT);
   double GetWheelCommand(int wheel) const;
   // Explicit callers keep autonomous output treatment out of manual driving.
   void DriveTeleopRobotRelative(double forward, double left, double yawRadps,

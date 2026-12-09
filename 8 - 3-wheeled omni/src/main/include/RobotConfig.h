@@ -34,10 +34,7 @@ static constexpr double CENTER_MIN_SPEED_MMPS=30;
 // Observed centred pattern: ALL four channels near their black calibration
 // (4.997559 V, displayed as 4.998 V). This is a voltage tolerance, not a gain.
 static constexpr double CENTER_BLACK_TOLERANCE_V=0.05;
-// Minimum normalized contrast needed to infer a lateral steering direction.
-// A weak/equal partial pattern continues the scan; it does not mean centred.
-static constexpr double CENTER_MIN_CONTRAST=0.20;
-static constexpr double CENTER_SETTLE_S=0.30,TAPE_LOST_S=0.40;
+static constexpr double CENTER_SETTLE_S=0.30;
 // Automatic follow-up after centring: retreat first, then lower the lift.
 static constexpr double BACKWARD_AFTER_TAPE_MM=150,LIFT_AFTER_TAPE_MM=10;
 }
@@ -92,13 +89,14 @@ namespace position_driver_config {
 // Cross-track PI holds the robot's forward coordinate; it does not measure tape
 // balance. Units: KP 1/s, KI 1/s^2, I limit mm/s.
 static constexpr double SCAN_CROSS_KP=1,SCAN_CROSS_KI=0.10,SCAN_CROSS_I_LIMIT_MMPS=10;
-// Units: mm/s per normalized four-channel tape-balance error.
-// Larger = faster lateral centring; too large may oscillate across the tape.
+// Units: mm/s per normalized black-coverage deficit of the weakest channel.
+// Larger = faster approach until all channels match black. This PI controls
+// SPEED ONLY: the tape approach always moves robot-right, never robot-left.
 // CENTER_MIN_SPEED_MMPS and SCAN_SPEED_MMPS bound the resulting request.
 static constexpr double CENTER_KP_MMPS=100;
-// The ONLY tape-centring KI: mm/s per (normalized balance error * seconds).
-// Larger = stronger correction for a persistent off-centre pattern. I is cleared
-// on centre, tape loss, ambiguous/invalid data and when the task ends.
+// The ONLY tape-centring KI: mm/s per (normalized coverage deficit * seconds).
+// Larger = stronger approach effort for persistent incomplete coverage. I clears
+// on full coverage, tape loss, invalid data and when the task ends.
 static constexpr double CENTER_KI_MMPS=10,CENTER_I_LIMIT_MMPS=15;
 }
 
@@ -277,8 +275,14 @@ static constexpr double MIN_DEG=0,MAX_DEG=300;
 namespace wheel_drive_config {
 // Encoders monitor motion only. They never trim/boost/hold an individual wheel.
 // Installed drivetrain cannot reliably move below this electrical duty.
-// Applies to all nonzero drive commands in both modes; zero still means stop.
-static constexpr double MIN_RUNNING_OUTPUT=0.20; // 20% for XY and yaw, Teleop + Auto
+// XY/mixed autonomous motion and all Teleop commands; zero still means stop.
+static constexpr double MIN_RUNNING_OUTPUT=0.20;
+// Auto rotation-only correction uses a gentler electrical breakaway minimum.
+// This is applied at BOTH vector scaling and final Titan output; reducing
+// MIN_YAW_RATE_DPS alone cannot bypass the electrical floor.
+static constexpr double AUTO_ROTATION_MIN_RUNNING_OUTPUT=0.15;
+static_assert(AUTO_ROTATION_MIN_RUNNING_OUTPUT>0 && AUTO_ROTATION_MIN_RUNNING_OUTPUT<=MIN_RUNNING_OUTPUT,
+    "Autonomous rotation floor must be positive and no larger than the XY floor");
 static constexpr double VECTOR_PEAK_FLOOR_MULTIPLIER=2;
 // Autonomous only: do not turn near-neutral cancellation into the running PWM.
 static constexpr double AUTO_NEUTRAL_WHEEL_RATIO=0.10; // fraction of largest wheel request
@@ -322,7 +326,7 @@ static constexpr double HEADING_TOLERANCE_RAD=FINAL_HEADING_TOLERANCE_DEG*robot_
 static constexpr double STATIONARY_SPEED_MMPS=8,STATIONARY_YAW_DPS=0.5;
 static constexpr double HOLD_HEADING_DEADBAND_DEG=0.25;
 static constexpr double HOLD_HEADING_DEADBAND_RAD=HOLD_HEADING_DEADBAND_DEG*robot_geometry::PI/180;
-static constexpr double HOLD_YAW_ACCEL_DPS2=180;
+static constexpr double HOLD_YAW_ACCEL_DPS2=90; // Auto heading only; Teleop keeps its own ramp
 static constexpr double HOLD_YAW_ACCEL_RADPS2=HOLD_YAW_ACCEL_DPS2*robot_geometry::PI/180;
 static constexpr double HOLD_BRAKE_RESPONSE_S=0.18,HOLD_RECHECK_S=0.060;
 static constexpr double HOLD_RECHECK_WINDOW_DEG=2,HOLD_HEADING_MAX_YAW_DPS=20;

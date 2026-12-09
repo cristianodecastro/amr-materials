@@ -112,12 +112,12 @@ double Hardware::GetWheelEncoderRaw(int wheel) {
   }
 }
 
-void Hardware::SetWheelPwm(int wheel, double output,double maxOutput) {
+void Hardware::SetWheelPwm(int wheel, double output,double maxOutput,double runningFloor) {
   if (wheel < 0 || wheel >= localization_config::WHEEL_COUNT) return;
   if (!std::isfinite(output)) output = 0.0;
   if (!DriveMotorMotionAllowed()) output=0;
   const int percent=motor_output::WheelTitanPercent(wheel,output,
-      std::min(maxOutput,localization_config::TELEOP_MAX_MOTOR_OUTPUT));
+      std::min(maxOutput,localization_config::TELEOP_MAX_MOTOR_OUTPUT),runningFloor);
   const double limited=motor_output::TitanSetArgument(percent);
   wheelCommands_[wheel] = percent/100.0;
   switch (wheel) {
@@ -172,8 +172,9 @@ void Hardware::DriveWithContext(double forward,double left,double yawRadps,
   if (teleop) controller.Update(desired,counts,dt,maxOutput);
   else controller.UpdateAutonomous(desired,counts,dt,maxOutput);
   double output[3]; for (int i=0;i<3;++i) output[i]=controller.Output(i);
-  if (!teleop) motor_output::PrepareAutonomousVector(output,maxOutput);
-  for (int i=0;i<3;++i) SetWheelPwm(i,output[i],maxOutput);
+  const double runningFloor=motor_output::DriveMinimumOutput(!teleop,forward,left,yawRadps);
+  if (!teleop) motor_output::PrepareAutonomousVector(output,maxOutput,runningFloor);
+  for (int i=0;i<3;++i) SetWheelPwm(i,output[i],maxOutput,runningFloor);
 }
 
 std::string Hardware::GetDriveStatus() const {

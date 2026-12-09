@@ -319,10 +319,16 @@ inline constexpr int LiftPositionTitanPercent(double output,bool upper,bool lowe
 // One electrical boundary for Teleop and Autonomous: preserve true zero,
 // enforce the minimum running duty, then apply wiring polarity. The cap wins:
 // if it cannot supply the minimum, stop instead of sending an unusable duty.
-inline constexpr int WheelTitanPercent(int wheel,double output,double cap) {
+inline constexpr double DriveMinimumOutput(bool autonomous,double forward,double left,double yaw) {
+  const bool rotationOnly=std::fabs(forward)<=wheel_drive_config::COMMAND_STOP_MMPS &&
+      std::fabs(left)<=wheel_drive_config::COMMAND_STOP_MMPS && std::fabs(yaw)>wheel_drive_config::COMMAND_STOP_RADPS;
+  return autonomous && rotationOnly?wheel_drive_config::AUTO_ROTATION_MIN_RUNNING_OUTPUT:wheel_drive_config::MIN_RUNNING_OUTPUT;
+}
+inline constexpr int WheelTitanPercent(int wheel,double output,double cap,double runningFloor=wheel_drive_config::MIN_RUNNING_OUTPUT) {
   if (wheel<0 || wheel>=localization_config::WHEEL_COUNT) return 0;
   if (!std::isfinite(output) || output==0 || !std::isfinite(cap) || cap<=0 || cap>1) return 0;
-  const int minimum=static_cast<int>(std::ceil(wheel_drive_config::MIN_RUNNING_OUTPUT*100-1e-9));
+  if (!std::isfinite(runningFloor) || runningFloor<=0 || runningFloor>1) return 0;
+  const int minimum=static_cast<int>(std::ceil(runningFloor*100-1e-9));
   const int maximum=static_cast<int>(std::floor(cap*100+1e-9));
   if (maximum<minimum) return 0;
   const double magnitude=std::max(std::fabs(output),minimum/100.0);
@@ -339,13 +345,14 @@ inline double TitanSetArgument(int percent) {
 // larger command all the way to the electrical cap. Teleop does not call this.
 static_assert(wheel_drive_config::AUTO_NEUTRAL_WHEEL_RATIO>=0 && wheel_drive_config::AUTO_NEUTRAL_WHEEL_RATIO<0.5,
               "Autonomous neutral-wheel ratio must preserve the 1:2 lateral wheel pattern");
-inline constexpr void PrepareAutonomousVector(double (&output)[3],double cap) {
+inline constexpr void PrepareAutonomousVector(double (&output)[3],double cap,double runningFloor=wheel_drive_config::MIN_RUNNING_OUTPUT) {
   double smallest=1,peak=0;
   for (double x:output) {
     if (!std::isfinite(x)) { for (auto& v:output) v=0; return; }
     peak=std::max(peak,std::fabs(x));
   }
   if (peak==0 || !std::isfinite(cap) || cap<=0) return;
+  if (!std::isfinite(runningFloor) || runningFloor<=0 || runningFloor>1) { for (auto& x:output) x=0; return; }
   // Keep approximately neutral wheels off BEFORE common floor scaling; e.g.
   // a nearly cancelled wheel must not become an active minimum-duty wheel. This is a
   // shared vector rule, not a port-specific trim. Teleop never calls it.
@@ -353,7 +360,7 @@ inline constexpr void PrepareAutonomousVector(double (&output)[3],double cap) {
     if (std::fabs(x)<wheel_drive_config::AUTO_NEUTRAL_WHEEL_RATIO*peak) x=0;
     if (std::fabs(x)>0) smallest=std::min(smallest,std::fabs(x));
   }
-  const double floor=wheel_drive_config::MIN_RUNNING_OUTPUT;
+  const double floor=runningFloor;
   const double allowed=std::min(cap,std::max(peak,wheel_drive_config::VECTOR_PEAK_FLOOR_MULTIPLIER*floor));
   const double scale=std::max(1.0,std::min(floor/smallest,allowed/peak));
   for (auto& x:output) x*=scale;

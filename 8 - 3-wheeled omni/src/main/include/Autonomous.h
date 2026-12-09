@@ -230,11 +230,17 @@ class TapeSearchController {
     }
     return true;
   }
-  static constexpr double BalanceError(const double (&b)[4]) {
-    const double floor=std::min(std::min(b[0],b[1]),std::min(b[2],b[3]));
-    const double total=b[0]+b[1]+b[2]+b[3]-4*floor;
-    // CH0 is leftmost. Positive error requests robot-left, negative robot-right.
-    return total>0?(1.5*(b[0]-b[3])+0.5*(b[1]-b[2]))/total:0;
+  static constexpr double CoverageError(const double (&levels)[4]) {
+    double weakest=1;
+    for (double level:levels) {
+      if (!(level>=0 && level<=1)) return 0;
+      weakest=std::min(weakest,level);
+    }
+    return 1-weakest; // positive deficit changes speed, never scan direction
+  }
+  static constexpr ArenaPoint RightwardRequest(double speed,double forwardCorrection) {
+    // These are ROBOT components: +forward, +left. No arena heading is involved.
+    return {forwardCorrection,-std::max(0.0,speed)};
   }
  private:
   void Fail(const std::string& reason);
@@ -242,7 +248,7 @@ class TapeSearchController {
   HeadingMotionControl heading_;
   IntegralCorrection centerIntegral_,crossIntegral_;
   double started_=0,activeTime_=0,travel_=0,forward_=0,left_=0,yaw_=0;
-  double centeredSince_=-1,lostSince_=-1;
-  bool running_=false,found_=false,fault_=false,acquired_=false;
+  double centeredSince_=-1;
+  bool running_=false,found_=false,fault_=false;
   std::string status_="Not started";
 };
