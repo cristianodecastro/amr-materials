@@ -31,7 +31,12 @@ static constexpr double SCAN_MAX_TRAVEL_MM=300,SCAN_TIMEOUT_S=20;
 static constexpr double TAPE_BLACK_LEVEL=0.55;
 static constexpr unsigned TAPE_CHANNEL_MASK=0xF;
 static constexpr double CENTER_MIN_SPEED_MMPS=30;
-static constexpr double CENTER_LEVEL_TOLERANCE=0.10,CENTER_OUTER_CONTRAST=0.20;
+// Observed centred pattern: ALL four channels near their black calibration
+// (4.997559 V, displayed as 4.998 V). This is a voltage tolerance, not a gain.
+static constexpr double CENTER_BLACK_TOLERANCE_V=0.05;
+// Minimum normalized contrast needed to infer a lateral steering direction.
+// A weak/equal partial pattern continues the scan; it does not mean centred.
+static constexpr double CENTER_MIN_CONTRAST=0.20;
 static constexpr double CENTER_SETTLE_S=0.30,TAPE_LOST_S=0.40;
 // Automatic follow-up after centring: retreat first, then lower the lift.
 static constexpr double BACKWARD_AFTER_TAPE_MM=150,LIFT_AFTER_TAPE_MM=10;
@@ -57,11 +62,11 @@ namespace navigation_config {
 // XY request = KP * position error(mm) + bounded I, then acceleration/braking
 // limits apply. Units: KP 1/s; KI 1/s^2; I limit mm/s. Intermediate guides retain
 // their nonzero pass speed instead of slowing to zero at each guide.
-static constexpr double POSITION_KP=2.0,POSITION_KI=0.10,POSITION_I_LIMIT_MMPS=30;
+static constexpr double POSITION_KP=1.5,POSITION_KI=0.02,POSITION_I_LIMIT_MMPS=10;
 // Units: (rad/s)/rad = 1/s. Larger = stronger yaw correction; reduce if hunting.
 // This is the ONE heading gain pair for navigation AND line alignment. Teleop
 // yaw is stick-controlled and does not acquire an automatic heading controller.
-static constexpr double HEADING_KP=1.5,HEADING_KI=0.10;
+static constexpr double HEADING_KP=1.0,HEADING_KI=0.02;
 // Maximum I contribution to requested yaw; degrees/s converted once below.
 static constexpr double HEADING_I_LIMIT_DPS=10;
 static constexpr double HEADING_I_LIMIT_RADPS=HEADING_I_LIMIT_DPS*robot_geometry::PI/180;
@@ -334,7 +339,18 @@ static constexpr double YAW_RESPONSE_SETTLE_S=0.30;
 namespace navigation_config {
 // FINAL POSE
 static constexpr double POSITION_TOLERANCE_MM=10;
+// Maximum fresh-range collection time AFTER the pose becomes quiet. Finish
+// sooner when the requested wall samples are ready; invalid ranges are skipped.
 static constexpr double FINAL_SETTLE_S=0.65,FINAL_APPROACH_DISTANCE_MM=200;
+// Before sampling, require neutral drive + existing speed/rate checks AND a
+// raw odometry pose staying within these bounds for the full quiet interval.
+// Smaller epsilons reject more residual drift; longer quiet time adds latency.
+static constexpr double STOP_POSE_STABLE_S=0.15,STOP_POSE_POSITION_EPS_MM=1.0;
+static constexpr double STOP_POSE_HEADING_EPS_DEG=0.10;
+// Stationary beams may be oblique (up to ~45 deg from the wall normal).
+// Prefer the most perpendicular consistent beam. Moving assistance keeps its
+// stricter REFERENCE_MIN_COMPONENT below. No forced turn occurs during capture.
+static constexpr double STOP_REFERENCE_MIN_COMPONENT=0.70;
 // Only the heading tolerance tightens in the final window. Translation has the
 // same cap and acceleration, with a continuous physical stopping envelope.
 static constexpr double FINAL_BRAKE_RESPONSE_S=0.18;

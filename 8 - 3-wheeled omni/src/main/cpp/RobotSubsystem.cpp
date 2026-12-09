@@ -275,7 +275,13 @@ void RobotSubsystem::UpdateNavigation(double now,double dt,bool reference) {
     navigation_.Fail(hardware_.GetDriveStatus());
 
   navigation_.Update(in);
-  localization_.CorrectAutonomousPosition(navigation_.PositionCorrection());
+  if (navigation_.NeedsPositionCorrection()) {
+    // This transaction is entirely neutral. Only after localization commits
+    // the delta may the route scheduler release a new movement on a later tick.
+    hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
+    localization_.CorrectAutonomousPosition(navigation_.PositionCorrection());
+    navigation_.ConfirmPositionCorrection();
+  }
   if (navigation_.NeedsPoseReset()) {
     localization_.ApplyReference(navigation_.RequestedPose(),navigation_.NeedsHeadingReset());
     navigation_.ConfirmReference();
@@ -473,7 +479,7 @@ void RobotSubsystem::InitializeNavigationDashboard() {
         " Y="+(start.wallYMM>=0?DisplayWallInput(start.wallYMM):"keep")+
         " H="+(position_driver_config::SET_INITIAL_HEADING?DisplayWallInput(start.headingDeg):"keep");
   }).WithPosition(5,2).WithSize(3,1);
-  tab.AddString("Navigation P8-r57",[this] {
+  tab.AddString("Navigation P8-r59",[this] {
     if (hardware_.HasDriveFault()) return hardware_.GetDriveStatus();
     if (autoLiftStartupActive_) return std::string("First Auto: calibrating lift / raising to clear sonar");
     if (!routineNotice_.empty()) return routineNotice_;
@@ -591,7 +597,7 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
     auto in=NavigationSample(now,dt);
     in.motion.pose=navigation_.ObserveDrivingPose(in);
     double levels[4]; for (int i=0;i<4;++i) levels[i]=cobraCheck_.BlackLevel(i);
-    tapeSearch_.Update(in.motion,levels,line_.communicationValid && cobraCheck_.Ready() && cobraCheck_.VoltagesValid(),lastSensorTime_,
+    tapeSearch_.Update(in.motion,levels,line_,line_.communicationValid && cobraCheck_.Ready() && cobraCheck_.VoltagesValid(),lastSensorTime_,
         GoalNavigationRoutine::StationaryForReference(in));
     positionStatus_=tapeSearch_.Status();
     if (tapeSearch_.Fault()) { StopPositionDriver(positionStatus_); return; }
@@ -601,7 +607,13 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
           localization_config::TELEOP_MAX_MOTOR_OUTPUT,dt);
     else hardware_.StopDrive();
     if (hardware_.HasDriveFault()) { StopPositionDriver(hardware_.GetDriveStatus()); return; }
-    if (tapeSearch_.Found()) enter(PositionStage::FinalReference,"Tape centred; stopped wall reference before retreat");
+    if (tapeSearch_.Found()) {
+      const auto& goal=position_driver_config::ROUTE[activePosition_];
+      if (!navigation_.BeginStoppedReference(NavigationSample(now,dt),goal.wallXMM,goal.wallYMM)) {
+        StopPositionDriver("Stopped tape reference could not start"); return;
+      }
+      enter(PositionStage::FinalReference,"Tape centred; stopped wall reference before retreat");
+    }
     return;
   }
   if (positionStage_==PositionStage::Retreat) {
@@ -622,14 +634,13 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
     return;
   }
   if (positionStage_!=PositionStage::FinalReference) return;
-  hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
-  const auto in=NavigationSample(now,dt,true);
-  navigation_.ObserveDrivingPose(in); // collect independent, stopped samples
-  if (driveStoppedSince_<0 || now-std::max(positionStageTime_,driveStoppedSince_)<navigation_config::FINAL_SETTLE_S) return;
-  const auto& goal=position_driver_config::ROUTE[activePosition_];
-  const auto correction=navigation_.ReferenceStopped(in,goal.wallXMM,goal.wallYMM,std::max(positionStageTime_,driveStoppedSince_));
-  localization_.CorrectAutonomousPosition(correction);
-  const auto pose=navigation_.ObserveDrivingPose(NavigationSample(now,dt));
+  UpdateNavigation(now,dt);
+  positionStatus_=navigation_.Status();
+  if (navigation_.GetState()==GoalNavigationRoutine::State::Fault || navigation_.GetState()==GoalNavigationRoutine::State::Aborted) {
+    StopPositionDriver(positionStatus_); return;
+  }
+  if (navigation_.GetState()!=GoalNavigationRoutine::State::Complete) return;
+  const auto pose=localization_.GetPose();
   const double distance=position_driver_config::BACKWARD_AFTER_TAPE_MM;
   const auto retreat=navigation_detail::BackwardGoal(pose,distance);
   if (!navigation_.StartGoal(retreat,NavigationSample(now,dt))) { StopPositionDriver(navigation_.Status()); return; }

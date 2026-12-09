@@ -340,12 +340,17 @@ constexpr bool IntegralLimitsAndResetContract() {
 static_assert(IntegralLimitsAndResetContract(),"Integral uses elapsed seconds, stays bounded, rejects windup, and resets on reversal/neutral/invalid input");
 
 constexpr bool TapeCenterAndRetreatGeometry() {
-  const double white[4]={0,0,0,0},black[4]={1,1,1,1},center[4]={0,0.9,0.9,0};
-  const double left[4]={0.9,0.9,0,0},right[4]={0,0,0.9,0.9},invalid[4]={0,0.9,0.9,-1};
-  if (TapeSearchController::Centered(white,true) || TapeSearchController::Centered(black,true) ||
-      TapeSearchController::Centered(center,false) || TapeSearchController::Centered(invalid,true) ||
-      !TapeSearchController::Centered(center,true) || TapeSearchController::Centered(left,true) ||
-      TapeSearchController::Centered(right,true) || TapeSearchController::BalanceError(left)<=0 ||
+  const double white[4]={cobra_config::COBRA_FLOOR_V[0],cobra_config::COBRA_FLOOR_V[1],
+      cobra_config::COBRA_FLOOR_V[2],cobra_config::COBRA_FLOOR_V[3]};
+  const double allOnTape[4]={4.998,4.998,4.998,4.998};
+  const double partial[4]={white[0],4.998,4.998,white[3]},invalid[4]={4.998,4.998,4.998,-1};
+  const double below[4]={4.998,4.998,4.998,
+      cobra_config::COBRA_TAPE_V[3]-position_driver_config::CENTER_BLACK_TOLERANCE_V-0.01};
+  const double left[4]={0.9,0.9,0,0},right[4]={0,0,0.9,0.9}; // normalized steering input
+  if (TapeSearchController::Centered(white,true) || TapeSearchController::Centered(partial,true) ||
+      TapeSearchController::Centered(allOnTape,false) || TapeSearchController::Centered(invalid,true) ||
+      !TapeSearchController::Centered(allOnTape,true) || TapeSearchController::Centered(below,true) ||
+      TapeSearchController::BalanceError(left)<=0 ||
       TapeSearchController::BalanceError(right)>=0) return false;
   // Algebraic frame checks only: no robot dynamics or trajectory simulation.
   const double distance=position_driver_config::BACKWARD_AFTER_TAPE_MM;
@@ -359,7 +364,7 @@ constexpr bool TapeCenterAndRetreatGeometry() {
   }
   return true;
 }
-static_assert(TapeCenterAndRetreatGeometry(),"Centring rejects uniform/invalid data; steering and backward translation use robot-relative directions");
+static_assert(TapeCenterAndRetreatGeometry(),"Centring needs all four black-reference voltages; invalid/white/partial patterns fail, and retreat remains robot-relative");
 static_assert(position_driver_config::BACKWARD_AFTER_TAPE_MM>0 &&
     position_driver_config::LIFT_AFTER_TAPE_MM>=0 && position_driver_config::LIFT_AFTER_TAPE_MM<=lift_config::TRAVEL_MM,
     "Tape follow-up distance and lift height must be within their physical configuration");
@@ -418,3 +423,21 @@ static_assert(GoalNavigationRoutine::StationaryForReference(true,0,0,0) &&
               !GoalNavigationRoutine::StationaryForReference(true,0,0,(heading_control_config::STATIONARY_YAW_DPS+1)*robot_geometry::PI/180) &&
               !GoalNavigationRoutine::StationaryForReference(true,std::numeric_limits<double>::infinity(),0,0),
               "A global reference requires zero chassis PWM plus finite stationary encoder translation and gyro yaw");
+
+constexpr bool QuietPoseWindowRejectsCreep() {
+  const RobotPose pose={500,700,robot_geometry::PI};
+  StoppedPoseWindow quiet;
+  const double interval=navigation_config::STOP_POSE_STABLE_S;
+  if (quiet.Update(pose,0,true) || quiet.Update(pose,interval/2,true)) return false;
+  if (!quiet.Update(pose,interval+0.001,true)) return false;
+  const RobotPose creep={pose.x_MM+1.1*navigation_config::STOP_POSE_POSITION_EPS_MM,pose.y_MM,pose.headingRad};
+  if (quiet.Update(creep,interval+0.02,true)) return false;
+  if (quiet.Update(creep,2*interval+0.03,false)) return false; // power or motion resets the clock
+  if (quiet.Update(creep,3*interval+0.04,true)) return false;
+  const RobotPose wrapped={pose.x_MM,pose.y_MM,-robot_geometry::PI};
+  if (!StoppedPoseWindow::Within(pose,wrapped)) return false;
+  const RobotPose rotated={pose.x_MM,pose.y_MM,
+      pose.headingRad+2*navigation_config::STOP_POSE_HEADING_EPS_DEG*robot_geometry::PI/180};
+  return !StoppedPoseWindow::Within(pose,rotated);
+}
+static_assert(QuietPoseWindowRejectsCreep(),"Wall capture needs a full quiet raw-pose window, not merely a low speed sample");

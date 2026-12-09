@@ -60,14 +60,14 @@ void TapeSearchController::Start(const RobotPose& pose,double now) {
   running_=true; found_=fault_=acquired_=false; heading_.Reset();
   centerIntegral_.Reset(); crossIntegral_.Reset();
   centeredSince_=lostSince_=-1;
-  status_="Searching robot-right, then centring on CH1/CH2";
+  status_="Searching robot-right for all four channels on tape";
 }
 void TapeSearchController::Abort() {
   running_=false; forward_=left_=yaw_=0; heading_.Reset(); centerIntegral_.Reset(); crossIntegral_.Reset();
   status_="Tape centring stopped";
 }
 void TapeSearchController::Fail(const std::string& reason) { Abort(); fault_=true; status_=reason; }
-void TapeSearchController::Update(const MotionInput& m,const double (&levels)[4],bool valid,double stamp,bool stationary) {
+void TapeSearchController::Update(const MotionInput& m,const double (&levels)[4],const LineReading& line,bool valid,double stamp,bool stationary) {
   const double oldForward=forward_,oldLeft=left_,oldYaw=yaw_; forward_=left_=yaw_=0;
   if (m.stopRequested) { Abort(); return; }
   if (!running_) return;
@@ -92,15 +92,15 @@ void TapeSearchController::Update(const MotionInput& m,const double (&levels)[4]
   if (!issue.empty()) { Fail(issue); return; }
   const double headingError=robot_geometry::Wrap(startPose_.headingRad-m.pose.headingRad);
   yaw_=heading_.Request(headingError,oldYaw,m.yawRateRadps,step,heading_control_config::HEADING_TOLERANCE_RAD);
-  if (Centered(levels,true)) {
+  if (Centered(line.volts,line.communicationValid)) {
     centerIntegral_.Reset(); crossIntegral_.Reset();
     // Neutral XY first, then verify fresh tape readings while physically still.
-    status_="CH1/CH2 centred; stopping and verifying";
+    status_="All four channels on tape; stopping and verifying";
     if (stationary && std::fabs(headingError)<=heading_control_config::HEADING_TOLERANCE_RAD) {
       if (centeredSince_<0) centeredSince_=m.now;
       if (stamp>=centeredSince_ && stamp-centeredSince_>=position_driver_config::CENTER_SETTLE_S) {
         found_=true; running_=false; yaw_=0; heading_.Reset();
-        status_="Tape centred on CH1/CH2 - stopped";
+        status_="All four channels match black calibration - stopped";
       }
     } else centeredSince_=-1;
     return;
@@ -119,17 +119,18 @@ void TapeSearchController::Update(const MotionInput& m,const double (&levels)[4]
   if (acquired_) {
     const double low=*std::min_element(levels,levels+4),high=*std::max_element(levels,levels+4);
     const double error=BalanceError(levels);
-    if (high-low<position_driver_config::CENTER_OUTER_CONTRAST || std::fabs(error)<1e-6) {
-      // Equal white/black or symmetric outer-only readings cannot establish a centre.
-      yaw_=0; heading_.Reset(); centerIntegral_.Reset(); crossIntegral_.Reset();
-      status_="Tape pattern ambiguous; waiting for centre contrast"; return;
+    if (high-low>=position_driver_config::CENTER_MIN_CONTRAST && std::fabs(error)>=1e-6) {
+      const double base=error*position_driver_config::CENTER_KP_MMPS;
+      const double correction=centerIntegral_.Update(error,step,position_driver_config::CENTER_KI_MMPS,
+          position_driver_config::CENTER_I_LIMIT_MMPS,base,position_driver_config::SCAN_SPEED_MMPS);
+      const double magnitude=std::min(position_driver_config::SCAN_SPEED_MMPS,
+          std::max(position_driver_config::CENTER_MIN_SPEED_MMPS,std::fabs(base+correction)));
+      lateral=error>0?magnitude:-magnitude;
+    } else {
+      // Equal partial levels cannot identify centre. Continue robot-right
+      // instead of stopping forever at the old CH1/CH2-only pattern.
+      centerIntegral_.Reset();
     }
-    const double base=error*position_driver_config::CENTER_KP_MMPS;
-    const double correction=centerIntegral_.Update(error,step,position_driver_config::CENTER_KI_MMPS,
-        position_driver_config::CENTER_I_LIMIT_MMPS,base,position_driver_config::SCAN_SPEED_MMPS);
-    const double magnitude=std::min(position_driver_config::SCAN_SPEED_MMPS,
-        std::max(position_driver_config::CENTER_MIN_SPEED_MMPS,std::fabs(base+correction)));
-    lateral=error>0?magnitude:-magnitude;
   } else centerIntegral_.Reset();
   // Hold the starting heading and forward coordinate while scanning laterally.
   const double startAngle=robot_geometry::ArenaAngle(startPose_.headingRad);

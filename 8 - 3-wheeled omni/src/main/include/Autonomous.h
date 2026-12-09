@@ -75,6 +75,28 @@ struct NavigationInput {
   double stoppedSince=-1; // runtime-confirmed stop interval; no moving-acquired reference samples
   std::string healthIssue;
 };
+// A bounded speed alone can hide slow creep. Compare raw odometry to a fixed
+// window anchor; cumulative position/yaw changes restart the entire quiet wait.
+class StoppedPoseWindow {
+ public:
+  constexpr void Reset() { since_=lastTime_=-1; }
+  static constexpr bool Within(const RobotPose& pose,const RobotPose& anchor) {
+    const double dx=pose.x_MM-anchor.x_MM,dy=pose.y_MM-anchor.y_MM;
+    return dx*dx+dy*dy<=navigation_config::STOP_POSE_POSITION_EPS_MM*navigation_config::STOP_POSE_POSITION_EPS_MM &&
+        std::cos(pose.headingRad-anchor.headingRad)>=
+            std::cos(navigation_config::STOP_POSE_HEADING_EPS_DEG*robot_geometry::PI/180);
+  }
+  constexpr bool Update(const RobotPose& pose,double now,bool stationary) {
+    if (!stationary || !std::isfinite(now) || !std::isfinite(pose.x_MM) || !std::isfinite(pose.y_MM) ||
+        !std::isfinite(pose.headingRad)) { Reset(); return false; }
+    if (since_<0 || now<lastTime_ || !Within(pose,anchor_)) { anchor_=pose; since_=now; }
+    lastTime_=now;
+    return now-since_>=navigation_config::STOP_POSE_STABLE_S;
+  }
+ private:
+  RobotPose anchor_={0,0,0};
+  double since_=-1,lastTime_=-1;
+};
 struct PoseInitialization {
   // Numeric X/Y are WALL coordinates; -1 preserves that pose coordinate.
   double xMM=-1,yMM=-1,headingDeg=0;
@@ -87,12 +109,14 @@ struct PoseInitialization {
 class GoalNavigationRoutine {
  public:
   enum class State { Unreferenced, Reference, ReferenceReady, Ready, Driving,
-    Complete, Aborted, Fault };
+    Stopping, CapturingReference, CorrectionReady, Complete, Aborted, Fault };
   void Enter();
   bool InitializePose(const PoseInitialization& settings);
   bool StartGoal(RobotPose goal,const NavigationInput& in,const std::vector<RobotPose>& intermediates={},
       double wallXMM=-1,double wallYMM=-1);
-  ArenaPoint ReferenceStopped(const NavigationInput& in,double wallXMM,double wallYMM,double since);
+  bool BeginStoppedReference(const NavigationInput& in,double wallXMM,double wallYMM);
+  bool NeedsPositionCorrection() const { return state_==State::CorrectionReady; }
+  void ConfirmPositionCorrection(); // called only after localization committed XY
   void Update(const NavigationInput& in);
   RobotPose ObserveDrivingPose(const NavigationInput& in); // range support only; never commits odometry
   static bool StationaryForReference(const NavigationInput& in);
@@ -105,7 +129,7 @@ class GoalNavigationRoutine {
   void Fail(const std::string& message);
   State GetState() const { return state_; }
   bool IsRunning() const { return state_==State::Reference || state_==State::ReferenceReady ||
-      state_==State::Driving; }
+      state_==State::Driving || state_==State::Stopping || state_==State::CapturingReference || NeedsPositionCorrection(); }
   bool HasReference() const { return referenced_; }
   bool NeedsPoseReset() const { return poseResetPending_; }
   bool NeedsHeadingReset() const { return initialHeadingPending_; }
@@ -129,21 +153,27 @@ class GoalNavigationRoutine {
   void DriveRoute(const NavigationInput& in,double previousYaw);
   ArenaPoint TranslationPI(double dx,double dy,double cap,double minimum,double dt);
   void AdvanceRoute(const NavigationInput& in);
-  void CorrectFromWalls(NavigationInput& in);
+  void CorrectFromWalls(NavigationInput& in,bool assist=true);
+  void ClearRangeWindow();
+  bool CollectStoppedRanges(const NavigationInput& in,double wallXMM,double wallYMM);
+  bool PendingStoppedRanges(const NavigationInput& in,double wallXMM,double wallYMM) const;
+  ArenaPoint ReferenceStopped(const NavigationInput& in,double wallXMM,double wallYMM,double since);
   bool StableWallBias(const NavigationInput& in,int axis,double& value,double wall=-1,double since=-1) const;
   void LimitClearance(const NavigationInput& in);
   RobotPose SamplePose(double stamp) const;
   State state_=State::Unreferenced;
   bool referenced_=false;
   RobotPose goal_{0,0,0},requestedPose_{0,0,0},controlPose_{0,0,0};
-  double settled_=-1,remaining_=0;
+  double remaining_=0,captureSince_=-1;
+  StoppedPoseWindow stoppedPose_;
+  unsigned correctedAxes_=0;
   double forward_=0,left_=0,yaw_=0;
   std::vector<RobotPose> route_;
   unsigned leg_=0;
   ArenaPoint legStart_={0,0};
   bool carryHeading_=false;
   bool transitHeadingActive_=false;
-  bool finalToleranceActive_=false,finalCapture_=false;
+  bool finalToleranceActive_=false;
   double transitHeadingTarget_=0;
   double carriedHeading_=0,worldVX_=0,worldVY_=0;
   struct PoseSample { double time; RobotPose pose; };
@@ -173,7 +203,7 @@ class GoalNavigationRoutine {
 class TapeSearchController {
  public:
   void Start(const RobotPose& pose,double now);
-  void Update(const MotionInput& motion,const double (&blackLevel)[4],bool valid,double stamp,bool stationary);
+  void Update(const MotionInput& motion,const double (&blackLevel)[4],const LineReading& line,bool valid,double stamp,bool stationary);
   void Abort();
   bool Running() const { return running_; }
   bool Found() const { return found_; }
@@ -192,11 +222,13 @@ class TapeSearchController {
       if ((position_driver_config::TAPE_CHANNEL_MASK&(1u<<i)) && level[i]>=position_driver_config::TAPE_BLACK_LEVEL) return i;
     return -1;
   }
-  static constexpr bool Centered(const double (&b)[4],bool valid) {
-    if (DetectedChannel(b,valid)<0) return false;
-    return b[1]>=position_driver_config::TAPE_BLACK_LEVEL && b[2]>=position_driver_config::TAPE_BLACK_LEVEL &&
-        std::min(b[1],b[2])-0.5*(b[0]+b[3])>=position_driver_config::CENTER_OUTER_CONTRAST &&
-        std::fabs(b[1]-b[2])<=position_driver_config::CENTER_LEVEL_TOLERANCE;
+  static constexpr bool Centered(const double (&volts)[4],bool valid) {
+    if (!valid) return false;
+    for (int i=0;i<4;++i) {
+      if (!std::isfinite(volts[i]) || volts[i]<0 || volts[i]>cobra_config::COBRA_REFERENCE_V+0.05 ||
+          std::fabs(volts[i]-cobra_config::COBRA_TAPE_V[i])>position_driver_config::CENTER_BLACK_TOLERANCE_V) return false;
+    }
+    return true;
   }
   static constexpr double BalanceError(const double (&b)[4]) {
     const double floor=std::min(std::min(b[0],b[1]),std::min(b[2],b[3]));

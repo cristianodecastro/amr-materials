@@ -512,16 +512,20 @@ void TravelWallSupportChecks() {
   in.motion.now+=0.05; in.stamp[0]=in.motion.now; in.rangeMM[0]=150;
   REQUIRE_ARENA(Near(nav.ObserveDrivingPose(in).x_MM,275)); // inconsistent single return ignored
   in.driveOutputsZero=false;
-  REQUIRE_ARENA(nav.ReferenceStopped(in,0,-1,0).x==0); // no global reset while moving
+  REQUIRE_ARENA(nav.BeginStoppedReference(in,0,-1));
+  nav.Update(in);
+  REQUIRE_ARENA(!nav.NeedsPositionCorrection()); // no global reset while moving
   in.driveOutputsZero=true; in.stoppedSince=in.motion.now;
   in.rangeMM[0]=190;
-  for (int sample=0;sample<3;++sample) {
-    in.motion.now+=0.05; in.stamp[0]=in.motion.now; nav.ObserveDrivingPose(in);
+  for (int sample=0;sample<40 && !nav.NeedsPositionCorrection();++sample) {
+    in.motion.now+=0.05; in.stamp[0]=in.motion.now; nav.Update(in);
   }
-  const auto correction=nav.ReferenceStopped(in,0,-1,in.stoppedSince);
+  REQUIRE_ARENA(nav.NeedsPositionCorrection());
+  const auto correction=nav.PositionCorrection();
   REQUIRE_ARENA(Near(correction.x,-30) && correction.y==0);
   in.motion.pose.x_MM+=correction.x;
-  REQUIRE_ARENA(nav.ReferenceStopped(in,0,-1,in.stoppedSince).x==0); // cannot apply the same return twice
+  nav.ConfirmPositionCorrection();
+  REQUIRE_ARENA(nav.PositionCorrection().x==0); // cannot apply the same return twice
   in.motion.now+=0.05; in.stamp[0]=in.motion.now;
   REQUIRE_ARENA(Near(nav.ObserveDrivingPose(in).x_MM,250)); // no old residual survives the commit
 }
@@ -611,14 +615,21 @@ void StoppedGoalCorrectionRequiresFreshStationaryRange() {
     GoalNavigationRoutine nav; auto in=MvpReference(nav);
     for (auto& valid:in.valid) valid=false;
     in.motion.pose={500,700,0}; REQUIRE_ARENA(nav.StartGoal({500,700,0},in,{},0,0));
+    double applied=0;
     for (int tick=0;tick<60 && nav.GetState()!=GoalNavigationRoutine::State::Complete;++tick) {
       in.motion.now+=0.02; in.motion.pose={500,700,0};
-      in.valid[0]=keepValid || tick<12; in.rangeMM[0]=448; in.stamp[0]=in.motion.now; nav.Update(in);
-      if (nav.GetState()!=GoalNavigationRoutine::State::Complete)
+      in.valid[0]=keepValid || tick<3; in.rangeMM[0]=448; in.stamp[0]=in.motion.now; nav.Update(in);
+      if (nav.NeedsPositionCorrection()) {
+        applied=nav.PositionCorrection().x;
+        REQUIRE_ARENA(nav.Forward()==0 && nav.Left()==0 && nav.Yaw()==0);
+        REQUIRE_ARENA(nav.PositionCorrection().y==0);
+        in.motion.pose.x_MM+=applied;
+        nav.ConfirmPositionCorrection();
+      } else if (nav.GetState()!=GoalNavigationRoutine::State::Complete)
         REQUIRE_ARENA(Near(nav.PositionCorrection().x,0) && Near(nav.PositionCorrection().y,0));
     }
     REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::Complete);
-    REQUIRE_ARENA(Near(nav.PositionCorrection().x,keepValid?8:0));
+    REQUIRE_ARENA(Near(applied,keepValid?8:0));
   }
 }
 void MvpCodeRouteInput() {
@@ -744,12 +755,40 @@ void FinalCaptureCommandsNeutralBeforeVelocitySettles() {
   for (auto& valid:in.valid) valid=false;
   in.motion.pose={500,670,0}; in.forwardMMps=200; in.driveOutputsZero=false; in.stoppedSince=-1;
   REQUIRE_ARENA(nav.StartGoal({500,700,0},in)); nav.Update(in);
-  REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::Driving && nav.Forward()==0 && nav.Left()==0);
+  REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::Stopping && nav.Forward()==0 && nav.Left()==0);
   in.motion.pose.y_MM=706; in.forwardMMps=0; in.driveOutputsZero=true; in.stoppedSince=in.motion.now;
   for (int frame=0;frame<40 && nav.GetState()!=GoalNavigationRoutine::State::Complete;++frame) {
     in.motion.now+=0.02; nav.Update(in);
+    if (nav.NeedsPositionCorrection()) nav.ConfirmPositionCorrection();
   }
   REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::Complete);
+}
+void ObliqueStoppedReferenceIsNormalOnlyAndNeverRestarts() {
+  GoalNavigationRoutine nav; auto in=MvpReference(nav);
+  for (auto& valid:in.valid) valid=false;
+  const double heading=robot_geometry::Radians(30);
+  in.motion.pose={500,700,heading}; in.driveOutputsZero=true; in.stoppedSince=in.motion.now;
+  REQUIRE_ARENA(nav.BeginStoppedReference(in,0,-1));
+  in.valid[0]=true;
+  // Left ray is 30 deg oblique to the west-wall normal. True X is 520;
+  // the sensor face is 60 mm left of centre. Y is deliberately unobservable.
+  in.rangeMM[0]=520/std::cos(heading)-localization_config::LEFT_SENSOR_OFFSET_MM;
+  for (int sample=0;sample<60 && !nav.NeedsPositionCorrection();++sample) {
+    in.motion.now+=0.02; in.stamp[0]=in.motion.now; nav.Update(in);
+    REQUIRE_ARENA(nav.Forward()==0 && nav.Left()==0 && nav.Yaw()==0);
+  }
+  REQUIRE_ARENA(nav.NeedsPositionCorrection());
+  const auto delta=nav.PositionCorrection();
+  REQUIRE_ARENA(Near(delta.x,20) && delta.y==0 && Near(nav.ControlPose().headingRad,heading));
+  REQUIRE_ARENA(!nav.StartGoal({800,700,heading},in)); // producer has not committed yet
+  in.motion.now+=0.02; in.rangeMM[0]+=50; in.stamp[0]=in.motion.now; nav.Update(in);
+  REQUIRE_ARENA(Near(nav.PositionCorrection().x,20)); // pending snapshot cannot change
+  in.motion.pose.x_MM+=delta.x; nav.ConfirmPositionCorrection();
+  REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::Complete && !nav.NeedsPositionCorrection());
+  in.motion.now+=0.02; nav.Update(in);
+  REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::Complete);
+  REQUIRE_ARENA(nav.Forward()==0 && nav.Left()==0 && nav.Yaw()==0 && nav.PositionCorrection().x==0);
+  REQUIRE_ARENA(in.motion.pose.y_MM==700 && in.motion.pose.headingRad==heading);
 }
 void RunActiveChecks() {
   SharpAnalogConversionAndValidity(); YawRateUsesSensorSampleTime();
@@ -762,6 +801,7 @@ void RunActiveChecks() {
   RangeCorrectionsUseEachBeamHeadingAndMount(); UnusableAndCloseRangesNeverVetoMotion();
   StoppedGoalCorrectionRequiresFreshStationaryRange(); MvpCodeRouteInput(); StartUsesAvailableYWithoutWaitingForRearX();
   KnownPlacementRejectsOldPoseAndWrongWallReturns(); FinalCaptureCommandsNeutralBeforeVelocitySettles();
+  ObliqueStoppedReferenceIsNormalOnlyAndNeverRestarts();
 }
 }
 #ifdef ARENA_TEST_STANDALONE
