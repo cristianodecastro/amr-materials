@@ -802,6 +802,28 @@ void ObliqueStoppedReferenceIsNormalOnlyAndNeverRestarts() {
   REQUIRE_ARENA(nav.Forward()==0 && nav.Left()==0 && nav.Yaw()==0 && nav.PositionCorrection().x==0);
   REQUIRE_ARENA(in.motion.pose.y_MM==700 && in.motion.pose.headingRad==heading);
 }
+void TapeVoltageCrossingLatchesNeutral() {
+  TapeSearchController scan;
+  MotionInput motion={{500,1760,-robot_geometry::PI/2},0,0.02,true,false,false,0};
+  scan.Start(motion.pose,motion.now);
+  LineReading line; line.communicationValid=true;
+  double levels[4]={1,1,1,1};
+  for (auto& v:line.volts) v=position_driver_config::CENTER_DETECT_MIN_V;
+  motion.now+=motion.dt;
+  scan.Update(motion,levels,line,true,motion.now,false);
+  REQUIRE_ARENA(scan.Running() && !scan.Found() && scan.Forward()==0 && scan.Left()==0 && scan.Yaw()==0);
+  // A post-detection dip cannot restart the scan while the chassis coasts.
+  for (auto& v:line.volts) v=position_driver_config::CENTER_HOLD_MIN_V;
+  motion.now+=motion.dt;
+  scan.Update(motion,levels,line,true,motion.now,false);
+  REQUIRE_ARENA(scan.Forward()==0 && scan.Left()==0 && scan.Yaw()==0);
+  for (int packet=0;packet<40 && scan.Running();++packet) {
+    motion.now+=motion.dt;
+    scan.Update(motion,levels,line,true,motion.now,true);
+    REQUIRE_ARENA(scan.Forward()==0 && scan.Left()==0 && scan.Yaw()==0);
+  }
+  REQUIRE_ARENA(scan.Found() && !scan.Fault());
+}
 void RunActiveChecks() {
   SharpAnalogConversionAndValidity(); YawRateUsesSensorSampleTime();
   FixedCobraReferencesNeedNoCalibration(); FixedCobraRejectsDisconnectedAndInvalidReadings();
@@ -814,6 +836,7 @@ void RunActiveChecks() {
   StoppedGoalCorrectionRequiresFreshStationaryRange(); MvpCodeRouteInput(); StartUsesAvailableYWithoutWaitingForRearX();
   KnownPlacementRejectsOldPoseAndWrongWallReturns(); FinalCaptureCommandsNeutralBeforeVelocitySettles();
   ObliqueStoppedReferenceIsNormalOnlyAndNeverRestarts();
+  TapeVoltageCrossingLatchesNeutral();
 }
 }
 #ifdef ARENA_TEST_STANDALONE

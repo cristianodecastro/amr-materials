@@ -59,13 +59,14 @@ std::string HeadingMotionControl::CheckFeedback(double previousRequest,double me
 
 void TapeSearchController::Start(const RobotPose& pose,double now) {
   startPose_=pose; started_=now; activeTime_=travel_=forward_=left_=yaw_=0;
-  running_=true; found_=fault_=false; heading_.Reset();
+  running_=true; found_=fault_=tapeLatched_=false; heading_.Reset();
   centerIntegral_.Reset(); crossIntegral_.Reset();
-  centeredSince_=-1;
+  centeredSince_=verifySince_=-1;
   status_="Searching robot-right for all four channels on tape";
 }
 void TapeSearchController::Abort() {
   running_=false; forward_=left_=yaw_=0; heading_.Reset(); centerIntegral_.Reset(); crossIntegral_.Reset();
+  tapeLatched_=false; centeredSince_=verifySince_=-1;
   status_="Tape centring stopped";
 }
 void TapeSearchController::Fail(const std::string& reason) { Abort(); fault_=true; status_=reason; }
@@ -82,33 +83,42 @@ void TapeSearchController::Update(const MotionInput& m,const double (&levels)[4]
       m.now-stamp<=localization_config::SENSOR_STALE_S;
   if (!fresh) {
     heading_.Reset(); centerIntegral_.Reset(); crossIntegral_.Reset();
-    centeredSince_=-1; status_="Waiting for fresh valid Cobra data"; return;
+    centeredSince_=verifySince_=-1; status_="Waiting for fresh valid Cobra data"; return;
   }
   for (double level:levels) if (!std::isfinite(level) || level<0 || level>1) {
     heading_.Reset(); centerIntegral_.Reset(); crossIntegral_.Reset();
-    centeredSince_=-1; status_="Waiting for valid Cobra levels"; return;
+    centeredSince_=verifySince_=-1; status_="Waiting for valid Cobra levels"; return;
   }
   const double step=std::min(m.dt,localization_config::AUTO_MAX_CONTROL_STEP_S);
   activeTime_+=m.dt;
   const auto issue=heading_.CheckFeedback(oldYaw,m.yawRateRadps,step);
   if (!issue.empty()) { Fail(issue); return; }
-  const double headingError=robot_geometry::Wrap(startPose_.headingRad-m.pose.headingRad);
-  yaw_=heading_.Request(headingError,oldYaw,m.yawRateRadps,step,heading_control_config::HEADING_TOLERANCE_RAD);
-  if (Centered(line.volts,line.communicationValid)) {
+  if (Centered(line.volts,line.communicationValid)) tapeLatched_=true;
+  if (tapeLatched_) {
     centerIntegral_.Reset(); crossIntegral_.Reset();
     // Once all four are on black, verify at true neutral: no heading hold may
     // rotate the array off the tape during this stopped observation window.
     yaw_=0; heading_.Reset();
-    status_="All four channels on tape; stopping and verifying";
+    status_="Tape threshold crossed; neutral while verifying";
     if (stationary) {
-      if (centeredSince_<0) centeredSince_=m.now;
-      if (stamp>=centeredSince_ && stamp-centeredSince_>=position_driver_config::CENTER_SETTLE_S) {
-        found_=true; running_=false; yaw_=0; heading_.Reset();
-        status_="All four channels match black calibration - stopped";
+      if (verifySince_<0) verifySince_=m.now;
+      if (RetainsTape(line.volts,line.communicationValid)) {
+        if (centeredSince_<0) centeredSince_=m.now;
+        if (stamp>=centeredSince_ && stamp-centeredSince_>=position_driver_config::CENTER_SETTLE_S) {
+          found_=true; running_=false;
+          status_="Tape confirmed on all four channels - stopped";
+        }
+      } else {
+        centeredSince_=-1;
+        status_="Tape was detected; neutral while rechecking stopped readings";
       }
-    } else centeredSince_=-1;
+      if (!found_ && m.now-verifySince_>=position_driver_config::CENTER_VERIFY_TIMEOUT_S)
+        Fail("Tape detected but lost while stopping - stopped; check placement/readings");
+    } else centeredSince_=verifySince_=-1;
     return;
   }
+  const double headingError=robot_geometry::Wrap(startPose_.headingRad-m.pose.headingRad);
+  yaw_=heading_.Request(headingError,oldYaw,m.yawRateRadps,step,heading_control_config::HEADING_TOLERANCE_RAD);
   centeredSince_=-1;
   if (travel_>=position_driver_config::SCAN_MAX_TRAVEL_MM || activeTime_>=position_driver_config::SCAN_TIMEOUT_S) {
     Fail("Tape not centred within scan distance/time - stopped"); return;

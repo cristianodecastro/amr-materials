@@ -36,10 +36,19 @@ static constexpr double TAPE_BLACK_LEVEL=0.55;
 static constexpr unsigned TAPE_CHANNEL_MASK=0xF;
 // Minimum nonzero tape speed request (mm/s); lower softens approach above the PWM floor.
 static constexpr double CENTER_MIN_SPEED_MMPS=30;
-// Observed centred pattern: ALL four channels near their black calibration
-// (4.997559 V, displayed as 4.998 V). This is a voltage tolerance, not a gain.
-static constexpr double CENTER_BLACK_TOLERANCE_V=0.05;
+// All four channels at/above this voltage trigger an immediate stop. Lowering
+// catches tape sooner; 4.5 V avoids requiring the former ~4.948 V near saturation.
+static constexpr double CENTER_DETECT_MIN_V=4.50;
+// Retain the candidate down to this voltage while stopped; lower adds noise
+// tolerance without letting a white-floor reading start detection.
+static constexpr double CENTER_HOLD_MIN_V=4.30;
+// Fresh retained readings must persist this long while physically stopped (s).
 static constexpr double CENTER_SETTLE_S=0.30;
+// Maximum verification time AFTER motion settles (s). If tape was lost during
+// coasting, stay stopped instead of resuming blindly past the line.
+static constexpr double CENTER_VERIFY_TIMEOUT_S=1.0;
+static_assert(CENTER_HOLD_MIN_V>0 && CENTER_HOLD_MIN_V<CENTER_DETECT_MIN_V && CENTER_DETECT_MIN_V<=5 &&
+    CENTER_VERIFY_TIMEOUT_S>CENTER_SETTLE_S,"Tape voltage thresholds and verification time must be ordered");
 // Automatic follow-up after centring: retreat first, then lower the lift.
 static constexpr double BACKWARD_AFTER_TAPE_MM=150,LIFT_AFTER_TAPE_MM=10;
 }

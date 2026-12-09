@@ -345,11 +345,21 @@ constexpr bool TapeCenterAndRetreatGeometry() {
   const double allOnTape[4]={4.998,4.998,4.998,4.998};
   const double partial[4]={white[0],4.998,4.998,white[3]},invalid[4]={4.998,4.998,4.998,-1};
   const double below[4]={4.998,4.998,4.998,
-      cobra_config::COBRA_TAPE_V[3]-position_driver_config::CENTER_BLACK_TOLERANCE_V-0.01};
+      position_driver_config::CENTER_DETECT_MIN_V-0.01};
+  const double atThreshold[4]={position_driver_config::CENTER_DETECT_MIN_V,
+      position_driver_config::CENTER_DETECT_MIN_V,position_driver_config::CENTER_DETECT_MIN_V,
+      position_driver_config::CENTER_DETECT_MIN_V};
+  const double retained[4]={position_driver_config::CENTER_HOLD_MIN_V,
+      position_driver_config::CENTER_HOLD_MIN_V,position_driver_config::CENTER_HOLD_MIN_V,
+      position_driver_config::CENTER_HOLD_MIN_V};
+  const double lost[4]={4.998,4.998,4.998,position_driver_config::CENTER_HOLD_MIN_V-0.01};
   const double left[4]={0.9,0.9,0,0},right[4]={0,0,0.9,0.9},covered[4]={1,1,1,1};
   if (TapeSearchController::Centered(white,true) || TapeSearchController::Centered(partial,true) ||
       TapeSearchController::Centered(allOnTape,false) || TapeSearchController::Centered(invalid,true) ||
-      !TapeSearchController::Centered(allOnTape,true) || TapeSearchController::Centered(below,true) ||
+      !TapeSearchController::Centered(allOnTape,true) || !TapeSearchController::Centered(atThreshold,true) ||
+      TapeSearchController::Centered(below,true) || TapeSearchController::Centered(retained,true) ||
+      !TapeSearchController::RetainsTape(retained,true) || TapeSearchController::RetainsTape(lost,true) ||
+      TapeSearchController::RetainsTape(white,true) || TapeSearchController::RetainsTape(retained,false) ||
       TapeSearchController::CoverageError(left)!=TapeSearchController::CoverageError(right) ||
       TapeSearchController::CoverageError(left)<=0 || TapeSearchController::CoverageError(covered)!=0) return false;
   // Algebraic frame checks only: no robot dynamics or trajectory simulation.
@@ -375,7 +385,7 @@ constexpr bool TapeCenterAndRetreatGeometry() {
   }
   return true;
 }
-static_assert(TapeCenterAndRetreatGeometry(),"Centring needs all four black-reference voltages; invalid/white/partial patterns fail, and retreat remains robot-relative");
+static_assert(TapeCenterAndRetreatGeometry(),"All four channels cross the detection threshold; hysteresis cannot start a detection, invalid/white data fail, and retreat stays robot-relative");
 static_assert(position_driver_config::BACKWARD_AFTER_TAPE_MM>0 &&
     position_driver_config::LIFT_AFTER_TAPE_MM>=0 && position_driver_config::LIFT_AFTER_TAPE_MM<=lift_config::TRAVEL_MM,
     "Tape follow-up distance and lift height must be within their physical configuration");

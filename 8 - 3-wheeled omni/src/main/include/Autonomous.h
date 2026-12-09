@@ -222,13 +222,19 @@ class TapeSearchController {
       if ((position_driver_config::TAPE_CHANNEL_MASK&(1u<<i)) && level[i]>=position_driver_config::TAPE_BLACK_LEVEL) return i;
     return -1;
   }
-  static constexpr bool Centered(const double (&volts)[4],bool valid) {
+  static constexpr bool AboveThreshold(const double (&volts)[4],double minimum,bool valid) {
     if (!valid) return false;
     for (int i=0;i<4;++i) {
       if (!std::isfinite(volts[i]) || volts[i]<0 || volts[i]>cobra_config::COBRA_REFERENCE_V+0.05 ||
-          std::fabs(volts[i]-cobra_config::COBRA_TAPE_V[i])>position_driver_config::CENTER_BLACK_TOLERANCE_V) return false;
+          volts[i]<minimum) return false;
     }
     return true;
+  }
+  static constexpr bool Centered(const double (&volts)[4],bool valid) {
+    return AboveThreshold(volts,position_driver_config::CENTER_DETECT_MIN_V,valid);
+  }
+  static constexpr bool RetainsTape(const double (&volts)[4],bool valid) {
+    return AboveThreshold(volts,position_driver_config::CENTER_HOLD_MIN_V,valid);
   }
   static constexpr double CoverageError(const double (&levels)[4]) {
     double weakest=1;
@@ -248,7 +254,7 @@ class TapeSearchController {
   HeadingMotionControl heading_;
   IntegralCorrection centerIntegral_,crossIntegral_;
   double started_=0,activeTime_=0,travel_=0,forward_=0,left_=0,yaw_=0;
-  double centeredSince_=-1;
-  bool running_=false,found_=false,fault_=false;
+  double centeredSince_=-1,verifySince_=-1;
+  bool running_=false,found_=false,fault_=false,tapeLatched_=false;
   std::string status_="Not started";
 };

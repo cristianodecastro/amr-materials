@@ -76,13 +76,18 @@ void RobotSubsystem::Periodic() {
   const bool enabled=frc::RobotState::IsEnabled();
   hardware_.SampleImu(now); // one coherent raw yaw/rate packet for this control frame
   localization_.UpdateOdometry(dt,now);
-  // Live sensing at 20 Hz; classification always uses supplied calibration.
-  if (lastSensorTime_<0 || now-lastSensorTime_>=localization_config::SENSOR_UPDATE_PERIOD_S) {
+  // Cobra is read every nominal 20ms control frame during tape scanning so a
+  // narrow peak is less likely to fall between the normal 20Hz sensor samples.
+  if (positionStage_==PositionStage::Scan || lastCobraTime_<0 ||
+      now-lastCobraTime_>=localization_config::SENSOR_UPDATE_PERIOD_S) {
     line_=hardware_.ReadLine();
+    lastCobraTime_=now;
+    cobraCheck_.Update(line_,now); // keep the supplied white/black calibration
+  }
+  // IR sampling stays at its original 20Hz rate and retains its own timestamp.
+  if (lastSensorTime_<0 || now-lastSensorTime_>=localization_config::SENSOR_UPDATE_PERIOD_S) {
     for (int i=0;i<localization_config::IR_COUNT;++i) irReading_[i]=hardware_.ReadIr(i);
     lastSensorTime_=now;
-    // No calibration requests, regardless of Control Station mode.
-    cobraCheck_.Update(line_,now);
   }
   UpdateSonarPoll(now);
   bool outputsZero=true;
@@ -479,7 +484,7 @@ void RobotSubsystem::InitializeNavigationDashboard() {
         " Y="+(start.wallYMM>=0?DisplayWallInput(start.wallYMM):"keep")+
         " H="+(position_driver_config::SET_INITIAL_HEADING?DisplayWallInput(start.headingDeg):"keep");
   }).WithPosition(5,2).WithSize(3,1);
-  tab.AddString("Navigation P8-r61",[this] {
+  tab.AddString("Navigation P8-r62",[this] {
     if (hardware_.HasDriveFault()) return hardware_.GetDriveStatus();
     if (autoLiftStartupActive_) return std::string("First Auto: calibrating lift / raising to clear sonar");
     if (!routineNotice_.empty()) return routineNotice_;
@@ -597,7 +602,7 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
     auto in=NavigationSample(now,dt);
     in.motion.pose=navigation_.ObserveDrivingPose(in);
     double levels[4]; for (int i=0;i<4;++i) levels[i]=cobraCheck_.BlackLevel(i);
-    tapeSearch_.Update(in.motion,levels,line_,line_.communicationValid && cobraCheck_.Ready() && cobraCheck_.VoltagesValid(),lastSensorTime_,
+    tapeSearch_.Update(in.motion,levels,line_,line_.communicationValid && cobraCheck_.Ready() && cobraCheck_.VoltagesValid(),lastCobraTime_,
         GoalNavigationRoutine::StationaryForReference(in));
     positionStatus_=tapeSearch_.Status();
     if (tapeSearch_.Fault()) { StopPositionDriver(positionStatus_); return; }

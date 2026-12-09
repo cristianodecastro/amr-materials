@@ -222,6 +222,7 @@ class RobotSubsystem : public frc2::SubsystemBase {
   double driveStoppedSince_=-1;
   double peakControlDt_=0;
   double lastSensorTime_=-1;
+  double lastCobraTime_=-1;
   IrReading irReading_[localization_config::IR_COUNT];
   int nextSonarIndex_=0;
   bool sonarAwaitingEcho_=false;
