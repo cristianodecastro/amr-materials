@@ -38,7 +38,7 @@ Before this Auto-only scaling, wheel requests below **AUTO_NEUTRAL_WHEEL_RATIO=0
 
 There are no individual motor trims, early-wheel holds or extra wheel-output ramps. Chassis limits remain half the estimated no-load wheel speed, 90% maximum electrical output, 400 mm/s^2 translation acceleration, and 90 deg/s rotation with 45 deg/s^2 acceleration. Chassis braking still reaches a true zero, which bypasses the running-duty floor.
 
-## Four-tab dashboard and position driver (P8-r55)
+## Four-tab dashboard and position driver (P8-r56)
 
 Exactly four custom tabs are published, each within **8 columns x 4 rows**:
 
@@ -69,23 +69,23 @@ Each waypoint row has these fields:
 
 Existing named values are **START**, **STORAGE_LEFT**, **STORAGE_RIGHT**, **DELIVERY_LEFT**, **DELIVERY_RIGHT**, **ST1**, **INTERMEDIATE_LEFT**, **INTERMEDIATE_RIGHT**, and **WEST_CLEARANCE**. Their poses retain the previous numerical values. Shared data types are in RobotTypes.h; RobotConfig.h contains settings, not lookup/selection algorithms.
 
-Choose **INITIAL_POSITION=START** (or another named waypoint) and edit its row as needed. On an explicit **Initialize**, the robot must physically be at that configured placement. Once stopped, it installs that pose as the X/Y baseline and refines eligible axes with valid, consistent wall readings. An unobserved axis uses the configured placement, rather than retaining an estimate from a previous run. Ordinary arrival references remain incremental: they never reset the robot to a named pose.
+Choose **INITIAL_POSITION=START** (or another named waypoint) and edit its row as needed. Every new **Run** initializes automatically; the robot must physically be at that configured placement. Once stopped, it installs that pose as the X/Y baseline and refines eligible axes with valid, consistent wall readings. An unobserved axis uses the configured placement, rather than retaining an estimate from a previous run. Ordinary arrival references remain incremental: they never reset the robot to a named pose.
 
-An explicitly skipped axis (wall coordinate **-1**) is the exception: it keeps its current coordinate even during Initialize. Thus X-only/Y-only initialization remains independent. Preset fallback applies to requested axes whose readings are unavailable or inconsistent.
+An explicitly skipped axis (wall coordinate **-1**) is the exception: it keeps its current coordinate even during automatic initialization. Thus X-only/Y-only initialization remains independent. Preset fallback applies to requested axes whose readings are unavailable or inconsistent.
 
-**SET_INITIAL_HEADING=true** makes Initialize assign INITIAL_POSITION.headingDeg with a gyro-relative offset. This is now the default, preventing a stale heading frame after repositioning. Set it false to preserve the existing gyro-derived arena heading. The gyro sampling period and continuous yaw processing are unchanged.
+**SET_INITIAL_HEADING=true** makes Run initialization assign INITIAL_POSITION.headingDeg with a gyro-relative offset. This is now the default, preventing a stale heading frame after repositioning. Set it false to preserve the existing gyro-derived arena heading. The gyro sampling period and continuous yaw processing are unchanged.
 
 At Start the robot faces east/-90 degrees. The **left IR observes the horizontal wall at Y=1200**, so center Y = 1200 - left range - 60 mm. The **rear sonar observes the west wall at X=0**, so center X = rear range + 173 mm. A valid left IR cannot supply X at that heading.
 
 ### Optional references never block travel because a range is absent
 
-Press **Initialize** while Disabled, or use Run in enabled Autonomous. The robot still must be measured stopped before any global reference: zero chassis PWM, stationary encoder translation and gyro yaw, with fresh readings acquired after the stop.
+Press **Run** in enabled Autonomous. The former Initialize button is now Next task; initialization is automatic at the start of each new Run. The robot still must be measured stopped before any global reference: zero chassis PWM, stationary encoder translation and gyro yaw, with fresh readings acquired after the stop.
 
 Every requested axis is handled independently. Explicit initialization first installs the configured placement, then collects optional readings for **0.65 seconds** while stopped. A correction requires three fresh, consistent observations of the requested wall, agreeing with the placement within **navigation_config::WALL_MAX_INNOVATION_MM=100**. If rear sonar is invalid or stale, the configured X baseline remains; a usable left IR can still refine Y. Missing or inconsistent ranges do not extend this collection window or block travel. A wall coordinate of -1 keeps that axis unchanged, including during the initial placement reset. Ordinary non-seeding references also keep their unobserved coordinates unchanged.
 
 Valid rear-sonar samples acquired later continue to assist the driving pose as the robot approaches a wall. This assistance remains bounded and checked against known wall geometry, with the actual acquisition heading and sensor mount taken into account. It does not commit global odometry during motion. Global range corrections remain limited to stopped reference/arrival phases.
 
-The configured initial placement must be reasonably close to the physical placement: an unavailable sensor cannot measure an unknown coordinate. After manually putting the robot back at Start, press **Initialize** before **Run**. Check the separate numeric displays, rather than the route-name field: X should be near 1000 mm, Y near 900 mm and theta -90 degrees. Run without a new Initialize continues from the existing localization/reference; it does not assume a physical relocation occurred.
+The configured initial placement must be reasonably close to the physical placement: an unavailable sensor cannot measure an unknown coordinate. After manually putting the robot back at Start, enable Autonomous and press **Run**. Check the separate numeric displays, rather than the route-name field: X should be near 1000 mm, Y near 900 mm and theta -90 degrees. Every accepted new Run installs the configured starting placement and optional stopped references before driving. Do not press Run to continue from an arbitrary location: update INITIAL_POSITION to match the actual starting placement first.
 
 ### Build the exact route
 
@@ -94,15 +94,14 @@ Inside **position_driver_config**, the current route is:
     static constexpr Waypoint INITIAL_POSITION=START;
     static constexpr bool SET_INITIAL_HEADING=true;
     static constexpr Waypoint ROUTE[]={WEST_CLEARANCE,STORAGE_LEFT,ST1};
-    static constexpr bool TAPE_AFTER_ROUTE=false;
 
 Change waypoint rows to edit numerical coordinates. Add, remove or reorder waypoint names in ROUTE to change the path. For one destination, use a single entry such as ROUTE[]={STORAGE_LEFT}. There is no hidden route generation: include all guides needed for clearance. For example, a cross-court transfer can explicitly use INTERMEDIATE_LEFT, INTERMEDIATE_RIGHT, DELIVERY_RIGHT. Build and deploy after edits. Navigation status displays the current guide's name and coordinates, advancing to the destination when that leg begins.
 
 A stop=false point becomes a continuous guide before the next stop=true point, using relaxed 25 mm / 10 degree transit guidance. The last route point is always treated as the final stop, even when its stop flag is false. Named stops use 10 mm / 1 degree with simultaneous XY/rotation and optional stopped references. The route must contain 1..32 finite in-arena points; compile-time validation lives with the navigation controller rather than filling the configuration header with lookup functions.
 
-Navigation remains display-only for configuration. **Initialize / Run / Stop** are its only action inputs. The displayed route includes code-defined names and poses. Current **X (mm)**, **Y (mm)** and **Theta (deg)** remain separate numeric fields, with motor counts/speed/PWM retained. The four custom tabs and compact 8 x 4 layout are unchanged.
+Navigation remains display-only for configuration. **Next task / Run / Stop** are its only action inputs. Next ready indicates that the route is complete and Next task can start the follow-up. The displayed route includes code-defined names and poses. Current **X (mm)**, **Y (mm)** and **Theta (deg)** remain separate numeric fields, with motor counts/speed/PWM retained. The four custom tabs and compact 8 x 4 layout are unchanged.
 
-Run while Autonomous is enabled executes the compiled route, automatically applying initialization first if needed. Run during first-enable lift startup remains queued until calibration and sonar clearance finish. Repeated Run while travelling does not restart it. Stop, Disable or mode change cancels without automatic resume. Manipulator, Sensing and Camera buttons retain their existing scope.
+Run while Autonomous is enabled executes the compiled route, automatically applying initialization first on every new run. Run during first-enable lift startup remains queued until calibration and sonar clearance finish. Repeated Run while travelling does not restart it. Stop, Disable or mode change cancels without automatic resume. Manipulator, Sensing and Camera buttons retain their existing scope.
 
 ### Measured body bounds and the left corridor (P8-r55)
 
@@ -126,11 +125,19 @@ These are command-side clearance/braking limits, not a physical collision-free g
 
 ### Tape tasks under Sensing
 
-**position_driver_config::TAPE_AFTER_ROUTE** is false by default; change it in the header to enable the final tape search. **Tape at end** on Navigation is a read-only indicator. When enabled, after the final pose/reference the position driver scans robot-right, holding its actual arrival heading and cross-track position. At ST1 heading -90 this is arena south/-Y. It stops on the first fresh valid black-tape reading on any enabled Cobra channel, takes an optional stopped reference and remains stopped. It does not center tape or pick up pieces.
+After the compiled route finishes at ST1, the chassis stays stopped and Navigation displays **Next ready**. Press **Next task** once to search and centre on the line. Early/repeated presses are not queued and cannot skip route stages. Run and Next task move the robot only in enabled Autonomous. Navigation Stop, Disable or a mode change cancels the sequence without automatic resumption.
 
-Defaults in **position_driver_config**: 60 mm/s, 80 mm/s^2, 300 mm or 20 seconds of valid scanning, black threshold 0.55, CH0..CH3 mask 0xF. Invalid Cobra data commands zero and waits; it cannot declare success. There is no fixed ST1 X/heading in the search controller.
+The scan moves robot-right, holding the actual arrival heading and cross-track position. At ST1 heading -90 this is arena south/-Y. Detection starts centring rather than declaring success: the four calibrated Cobra levels determine which direction to correct, then CH1/CH2 must both be black, agree within 0.10, and exceed the outer-channel average by at least 0.20. Uniform white/black and invalid data never establish a centre. A centred pattern must remain fresh for 0.30 seconds while chassis outputs and measured motion are stopped.
 
-Sensing also has **Tape from left / Tape from right / Stop tape** for the existing corner reference, approach to (220,500)/(580,500) and inward CH1/CH2 centering. Stop tape cancels a standalone task or active end-of-route scan; Navigation Stop cancels the position sequence. Choose one task at a time.
+After centring, an optional stopped wall reference is applied once. The robot then moves **150 mm backward relative to its actual heading**, preserving that heading; at -90 degrees this decreases arena X. The existing navigation acceleration, 10 mm/1 degree final tolerances, sensor support and 15% active PWM floor remain in use. Only after retreat completes does it command the lift to **10 mm**, using its existing encoder height controller, 1 mm tolerance and limit-switch stops. Completion waits for the lift controller to reach the height.
+
+Edit **BACKWARD_AFTER_TAPE_MM** and **LIFT_AFTER_TAPE_MM** beside the route in RobotConfig.h to change these follow-ups. Other centring parameters are alongside them. The Manipulator target field shows the automatic 10 mm command. Stop cancels both chassis motion and any lift motion owned by this sequence; a manual manipulator command during its lift stage cancels that stage before taking over. Servos are not commanded by this sequence.
+
+The first-enable lift calibration remains unchanged. Before tape scanning, a previously lowered lift is raised to the existing 120 mm front-sonar clearance height if necessary; it remains raised during the retreat.
+
+Defaults in **position_driver_config**: search/centre cap 60 mm/s, acceleration 80 mm/s^2, centre minimum request 30 mm/s, 300 mm or 20 seconds of valid scanning, black threshold 0.55, CH0..CH3 mask 0xF. Invalid Cobra data commands zero and waits; it cannot declare success. There is no fixed ST1 X/heading in the search controller.
+
+Sensing also has **Tape from left / Tape from right / Stop tape** for the existing corner reference, approach to (220,500)/(580,500) and inward CH1/CH2 centering. Stop tape cancels a standalone task or the active position/tape sequence; Navigation Stop cancels the position sequence. Choose one task at a time.
 
 ### First-enable lift calibration and front-sonar clearance
 
@@ -233,9 +240,9 @@ Physical verification and recovery:
 
 1. Disable the robot. Mount VMX securely and horizontally, with its yaw axis vertical (or configure the documented OmniMount orientation if mounted differently). Avoid touching or moving it during startup calibration.
 2. Wait for IMU ready and then keep it fully still for at least another 15 seconds. VMX's documented on-the-fly gyro calibration begins after about 8 seconds of stillness and takes another 7-8 seconds. This corrects gyro bias; it does not restore an arena reference lost to earlier drift.
-3. Initialize the desired arena heading. Enable Autonomous and let automatic lift startup finish without pressing Run or a tape-task button. Check all three Navigation PWM readings are zero, then compare controlled heading over 30-60 seconds. Detailed raw-yaw/offset diagnosis requires temporary code instrumentation. No robot-model simulation is involved.
+3. Set the desired initial heading in RobotConfig.h. Enable Autonomous and let automatic lift startup finish without pressing Run, Next task or a tape-test button. Check all three Navigation PWM readings are zero, then compare controlled heading over 30-60 seconds. Detailed raw-yaw/offset diagnosis requires temporary code instrumentation. No robot-model simulation is involved.
 4. A changing raw yaw with fixed offset and zero outputs indicates a sensor/calibration/mounting issue. A changing offset indicates a reference/reset event. Nonzero outputs mean heading control may be physically turning the robot and are a different test condition.
-5. If raw yaw still drifts significantly, perform the VMX factory calibration described by Studica: while Disabled, hold CAL for at least 10 seconds, release it, confirm the CAL LED briefly flashes, and press RESET. Keep the board level and completely still through calibration and the initial yaw-offset phase. Reconnect/reinitialize the arena pose afterward. Do not treat Initialize pose or ZeroYaw as gyro-bias calibration.
+5. If raw yaw still drifts significantly, perform the VMX factory calibration described by Studica: while Disabled, hold CAL for at least 10 seconds, release it, confirm the CAL LED briefly flashes, and press RESET. Keep the board level and completely still through calibration and the initial yaw-offset phase. Reconnect/reinitialize the arena pose afterward. Do not treat pose initialization or ZeroYaw as gyro-bias calibration.
 
 Primary references: [Studica VMX orientation, calibration and navXUI](https://docs.wsr.studica.com/en/latest/docs/VMX/navx.html), [VMX-pi yaw drift](https://pdocs.kauailabs.com/vmx-pi/guidance/yaw-drift/), and [navX AHRS API](https://www.kauailabs.com/public_files/navx-mxp/apidocs/java/com/kauailabs/navx/frc/AHRS.html). The VMX documentation is used for this board's calibration timing rather than Generation 2 navX2 specifications.
 ### Stationary heading stabilization and minimum rotation (P8-r40)

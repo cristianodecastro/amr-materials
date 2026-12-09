@@ -1,12 +1,18 @@
 #pragma once
 #include <string>
 #include <vector>
+#include <algorithm>
 
 
 
 #include "RobotConfig.h"
 
 namespace navigation_detail {
+constexpr RobotPose BackwardGoal(const RobotPose& pose,double distanceMM) {
+  // Arena 0 points north, positive yaw turns west.
+  return {pose.x_MM+distanceMM*std::sin(pose.headingRad),
+      pose.y_MM-distanceMM*std::cos(pose.headingRad),pose.headingRad};
+}
 // Support of the asymmetric rectangular footprint along a world-space normal.
 constexpr double BodySupport(double forwardNormal,double leftNormal) {
   return (forwardNormal>=0?robot_bounds_config::FRONT_MM*forwardNormal:-robot_bounds_config::REAR_MM*forwardNormal)+
@@ -173,23 +179,21 @@ class GoalNavigationRoutine {
   bool initialHeadingPending_=false,poseResetPending_=false,initialUseArea_=false,initialSeedPosition_=false;
   RobotPose initialArea_={0,0,0};
   HeadingMotionControl heading_;
-  std::string status_="Set initialization, then Initialize pose";
-  std::string initializationStatus_="Configure the initial waypoint in RobotConfig.h, then Initialize";
+  std::string status_="Enable Autonomous, then Run to initialize and follow the route";
+  std::string initializationStatus_="Run initializes from the configured starting placement";
   std::string wallStatus_="Encoders + gyro; ranges support XY when usable";
 };
 enum class TapeApproach { FromLeft, FromRight };
 
-// Optional body-right search after the last queued pose. It stops on detection; it does
-// not reuse the older corner-origin tape approach or perform tape centring.
+// Operator-started body-right search and calibrated centring after the route.
 class TapeSearchController {
  public:
   void Start(const RobotPose& pose,double now);
-  void Update(const MotionInput& motion,const double (&blackLevel)[4],bool valid,double stamp);
+  void Update(const MotionInput& motion,const double (&blackLevel)[4],bool valid,double stamp,bool stationary);
   void Abort();
   bool Running() const { return running_; }
   bool Found() const { return found_; }
   bool Fault() const { return fault_; }
-  int Channel() const { return channel_; }
   double Forward() const { return forward_; }
   double Left() const { return left_; }
   double Yaw() const { return yaw_; }
@@ -204,13 +208,25 @@ class TapeSearchController {
       if ((position_driver_config::TAPE_CHANNEL_MASK&(1u<<i)) && level[i]>=position_driver_config::TAPE_BLACK_LEVEL) return i;
     return -1;
   }
+  static constexpr bool Centered(const double (&b)[4],bool valid) {
+    if (DetectedChannel(b,valid)<0) return false;
+    return b[1]>=position_driver_config::TAPE_BLACK_LEVEL && b[2]>=position_driver_config::TAPE_BLACK_LEVEL &&
+        std::min(b[1],b[2])-0.5*(b[0]+b[3])>=position_driver_config::CENTER_OUTER_CONTRAST &&
+        std::fabs(b[1]-b[2])<=position_driver_config::CENTER_LEVEL_TOLERANCE;
+  }
+  static constexpr double BalanceError(const double (&b)[4]) {
+    const double floor=std::min(std::min(b[0],b[1]),std::min(b[2],b[3]));
+    const double total=b[0]+b[1]+b[2]+b[3]-4*floor;
+    // CH0 is leftmost. Positive error requests robot-left, negative robot-right.
+    return total>0?(1.5*(b[0]-b[3])+0.5*(b[1]-b[2]))/total:0;
+  }
  private:
   void Fail(const std::string& reason);
   RobotPose startPose_{0,0,0};
   HeadingMotionControl heading_;
   double started_=0,activeTime_=0,travel_=0,forward_=0,left_=0,yaw_=0;
-  bool running_=false,found_=false,fault_=false;
-  int channel_=-1;
+  double centeredSince_=-1,lostSince_=-1;
+  bool running_=false,found_=false,fault_=false,acquired_=false;
   std::string status_="Not started";
 };
 

@@ -319,6 +319,31 @@ constexpr bool ConfiguredRouteAndDetectionContract() {
 }
 static_assert(ConfiguredRouteAndDetectionContract(),"Code-defined waypoints/route are valid, and only valid normalized black samples detect tape");
 
+constexpr bool TapeCenterAndRetreatGeometry() {
+  const double white[4]={0,0,0,0},black[4]={1,1,1,1},center[4]={0,0.9,0.9,0};
+  const double left[4]={0.9,0.9,0,0},right[4]={0,0,0.9,0.9},invalid[4]={0,0.9,0.9,-1};
+  if (TapeSearchController::Centered(white,true) || TapeSearchController::Centered(black,true) ||
+      TapeSearchController::Centered(center,false) || TapeSearchController::Centered(invalid,true) ||
+      !TapeSearchController::Centered(center,true) || TapeSearchController::Centered(left,true) ||
+      TapeSearchController::Centered(right,true) || TapeSearchController::BalanceError(left)<=0 ||
+      TapeSearchController::BalanceError(right)>=0) return false;
+  // Algebraic frame checks only: no robot dynamics or trajectory simulation.
+  const double distance=position_driver_config::BACKWARD_AFTER_TAPE_MM;
+  for (double heading:{0.0,-90.0,90.0,180.0}) {
+    const RobotPose start={1000,1000,heading*robot_geometry::PI/180};
+    const auto target=navigation_detail::BackwardGoal(start,distance);
+    if (std::fabs(std::hypot(target.x_MM-start.x_MM,target.y_MM-start.y_MM)-distance)>1e-6 ||
+        target.headingRad!=start.headingRad) return false;
+    if ((heading==0 && target.y_MM>=start.y_MM) || (heading==-90 && target.x_MM>=start.x_MM) ||
+        (heading==90 && target.x_MM<=start.x_MM) || (heading==180 && target.y_MM<=start.y_MM)) return false;
+  }
+  return true;
+}
+static_assert(TapeCenterAndRetreatGeometry(),"Centring rejects uniform/invalid data; steering and backward translation use robot-relative directions");
+static_assert(position_driver_config::BACKWARD_AFTER_TAPE_MM>0 &&
+    position_driver_config::LIFT_AFTER_TAPE_MM>=0 && position_driver_config::LIFT_AFTER_TAPE_MM<=lift_config::TRAVEL_MM,
+    "Tape follow-up distance and lift height must be within their physical configuration");
+
 constexpr bool MeasuredFootprintAndLeftCorridorFit() {
   const double eastHeading=-robot_geometry::PI/2;
   if (std::fabs(navigation_detail::FootprintSupport(eastHeading,1,0)-robot_bounds_config::FRONT_MM)>1e-9 ||

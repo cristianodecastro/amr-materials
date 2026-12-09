@@ -174,7 +174,7 @@ class RobotSubsystem : public frc2::SubsystemBase {
   void InitializeSensingDashboard();
   void InitializeNavigationDashboard();
   void InitializeManipulatorDashboard();
-  void UpdatePositionDriver(double now,double dt,bool start);
+  void UpdatePositionDriver(double now,double dt,bool start,bool nextTask);
   bool PositionDriverRunning() const;
   void StopPositionDriver(const std::string& status);
   void BeginLiftCalibration(double now,bool automatic);
@@ -191,7 +191,8 @@ class RobotSubsystem : public frc2::SubsystemBase {
   Localization localization_{&hardware_};
   TapeAlignmentRoutine tapeRoutine_;
   GoalNavigationRoutine navigation_;
-  enum class PositionStage { Idle, WaitingLift, InitialReference, Next, Driving, Scan, FinalReference, Complete, Stopped };
+  enum class PositionStage { Idle, WaitingLift, InitialReference, Next, Driving, AwaitingTask,
+    PreparingTape, Scan, FinalReference, Retreat, Lowering, Complete, Stopped };
   PositionStage positionStage_=PositionStage::Idle;
   TapeSearchController tapeSearch_;
   unsigned nextPosition_=0;
@@ -199,7 +200,7 @@ class RobotSubsystem : public frc2::SubsystemBase {
   double positionStageTime_=0;
   std::string positionStatus_="Route is configured in RobotConfig.h; enable Autonomous, then Run";
   bool navigationSelected_=false;
-  nt::NetworkTableEntry initializePose_,goToGoal_,stopNavigation_;
+  nt::NetworkTableEntry nextTask_,goToGoal_,stopNavigation_;
 
   nt::NetworkTableEntry startTapeLeft_,startTapeRight_,stopTape_;
   bool autonomousSession_=false;

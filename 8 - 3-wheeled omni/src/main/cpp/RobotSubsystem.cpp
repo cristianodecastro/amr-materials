@@ -66,7 +66,7 @@ void RobotSubsystem::StopAll() {
   tapeRoutine_.Abort(); autonomousSession_=false;
   if (navigation_.IsRunning()) navigation_.Abort();
   startTapeLeft_.SetBoolean(false); startTapeRight_.SetBoolean(false); stopTape_.SetBoolean(false);
-  initializePose_.SetBoolean(false); goToGoal_.SetBoolean(false); stopNavigation_.SetBoolean(false);
+  nextTask_.SetBoolean(false); goToGoal_.SetBoolean(false); stopNavigation_.SetBoolean(false);
 
   localization_.SetAutonomousMode(false);
 }
@@ -103,7 +103,7 @@ void RobotSubsystem::Periodic() {
     return value;
   };
   const bool startLeft=pressed(startTapeLeft_),startRight=pressed(startTapeRight_);
-  const bool stopTape=pressed(stopTape_),reference=pressed(initializePose_);
+  const bool stopTape=pressed(stopTape_),nextTask=pressed(nextTask_);
   const bool run=pressed(goToGoal_),stopNav=pressed(stopNavigation_);
   if (enabled && frc::RobotState::IsAutonomous() && !frc::RobotState::IsTest()) {
     if (stopNav) {
@@ -113,17 +113,14 @@ void RobotSubsystem::Periodic() {
       if (autoLiftStartupActive_ || liftCalibration_.Running()) StopAutonomousLift();
     } else if (stopTape) {
       tapeRoutine_.Abort();
-      if (positionStage_==PositionStage::Scan) StopPositionDriver("Tape search stopped");
-    } else if (run || PositionDriverRunning()) {
-      if ((startLeft || startRight || reference) && PositionDriverRunning())
+      if (PositionDriverRunning()) StopPositionDriver("Position/tape sequence stopped");
+    } else if (run || nextTask || PositionDriverRunning()) {
+      if ((startLeft || startRight) && PositionDriverRunning())
         routineNotice_="Position sequence running; Stop before changing task";
-      UpdatePositionDriver(now,dt,run);
+      UpdatePositionDriver(now,dt,run,nextTask);
     } else if (liftCalibration_.Running() || autoLiftStartupActive_) {
       hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
       routineNotice_="First Autonomous: calibrating lift and raising above front sonar";
-    } else if (reference) {
-      if (tapeRoutine_.IsRunning()) routineNotice_="Stop tape task before initializing";
-      else { positionStage_=PositionStage::Idle; navigationSelected_=true; routineNotice_.clear(); UpdateNavigation(now,dt,true); }
     } else if (startLeft || startRight) {
       if (navigation_.IsRunning()) routineNotice_="Stop navigation before starting tape task";
       else {
@@ -137,11 +134,7 @@ void RobotSubsystem::Periodic() {
     if (autonomousSession_) StopAll();
     if (stopNav) { StopPositionDriver("Position sequence stopped"); navigation_.Abort(); }
     if (stopTape) tapeRoutine_.Abort();
-    if (!enabled && (reference || (navigationSelected_ && navigation_.GetState()==GoalNavigationRoutine::State::Reference))) {
-      if (reference) positionStage_=PositionStage::Idle;
-      navigationSelected_=true; routineNotice_.clear(); UpdateNavigation(now,dt,reference);
-    } else if (reference) routineNotice_="Disable robot or enable Autonomous to initialize";
-    if (run || startLeft || startRight) routineNotice_="Enable Autonomous, then press Run or a tape test";
+    if (run || nextTask || startLeft || startRight) routineNotice_="Enable Autonomous, then press Run, Next task or a tape test";
     if (liftCalibration_.Running()) {
       hardware_.StopDrive();
       teleopDrive_.Update(false,false,0,0,0,localization_config::CONTROL_PERIOD_S);
@@ -187,6 +180,9 @@ void RobotSubsystem::UpdateLift(double now) {
   if (stop) liftAutoStop_.SetBoolean(false);
   if (calibrate) liftCalibrate_.SetBoolean(false);
   if (go) liftGoHeight_.SetBoolean(false);
+  const bool sequenceOwnsLift=positionStage_==PositionStage::Lowering || positionStage_==PositionStage::PreparingTape;
+  if (sequenceOwnsLift && (stop || go || up || down))
+    StopPositionDriver("Position sequence cancelled by manipulator command");
   if (!allowed || stop || (up && down) || (calibrate && (up || down || go))) {
     StopAutonomousLift(); return;
   }
@@ -500,7 +496,7 @@ void RobotSubsystem::InitializeSensingDashboard() {
   stopTape_=tab.Add("Stop tape",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
       .WithPosition(4,3).WithSize(1,1).GetEntry();
   tab.AddString("Tape task",[this] {
-    if (positionStage_==PositionStage::Scan || tapeSearch_.Found()) return tapeSearch_.Status();
+    if (positionStage_==PositionStage::Scan) return tapeSearch_.Status();
     return !navigationSelected_ && !routineNotice_.empty()?routineNotice_:std::string(tapeRoutine_.GetStatus());
   }).WithPosition(5,3).WithSize(3,1);
   startTapeLeft_.SetBoolean(false); startTapeRight_.SetBoolean(false); stopTape_.SetBoolean(false);
@@ -509,11 +505,11 @@ void RobotSubsystem::InitializeNavigationDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Navigation");
   // Crucial pose components are independent numeric, supplier-only topics.
   tab.AddNumber("X (mm)",[this] {
-    return (positionStage_==PositionStage::Driving || positionStage_==PositionStage::Scan?
+    return (positionStage_==PositionStage::Driving || positionStage_==PositionStage::Scan || positionStage_==PositionStage::Retreat?
         navigation_.ControlPose():localization_.GetPose()).x_MM;
   }).WithPosition(0,0).WithSize(2,1);
   tab.AddNumber("Y (mm)",[this] {
-    return (positionStage_==PositionStage::Driving || positionStage_==PositionStage::Scan?
+    return (positionStage_==PositionStage::Driving || positionStage_==PositionStage::Scan || positionStage_==PositionStage::Retreat?
         navigation_.ControlPose():localization_.GetPose()).y_MM;
   }).WithPosition(2,0).WithSize(2,1);
   tab.AddNumber("Theta (deg)",[this] {
@@ -529,7 +525,7 @@ void RobotSubsystem::InitializeNavigationDashboard() {
     }).WithPosition(2*i,1).WithSize(2,1);
   }
   tab.AddBoolean("Referenced",[this] { return navigation_.HasReference(); }).WithPosition(6,1).WithSize(1,1);
-  tab.AddBoolean("Tape at end",[] { return position_driver_config::TAPE_AFTER_ROUTE; }).WithPosition(7,1).WithSize(1,1);
+  tab.AddBoolean("Next ready",[this] { return positionStage_==PositionStage::AwaitingTask; }).WithPosition(7,1).WithSize(1,1);
   tab.AddString("Code route - name (X,Y,deg)",[] {
     std::string route;
     for (const auto& pose:position_driver_config::ROUTE) {
@@ -545,7 +541,7 @@ void RobotSubsystem::InitializeNavigationDashboard() {
         " Y="+(start.wallYMM>=0?DisplayWallInput(start.wallYMM):"keep")+
         " H="+(position_driver_config::SET_INITIAL_HEADING?DisplayWallInput(start.headingDeg):"keep");
   }).WithPosition(5,2).WithSize(3,1);
-  tab.AddString("Navigation P8-r55",[this] {
+  tab.AddString("Navigation P8-r56",[this] {
     if (hardware_.HasDriveFault()) return hardware_.GetDriveStatus();
     if (autoLiftStartupActive_) return std::string("First Auto: calibrating lift / raising to clear sonar");
     if (!routineNotice_.empty()) return routineNotice_;
@@ -554,23 +550,24 @@ void RobotSubsystem::InitializeNavigationDashboard() {
     if (frc::RobotState::IsOperatorControl()) return std::string(teleopDrive_.GetStatus());
     return navigation_.HasReference()?navigation_.Status():navigation_.InitializationStatus();
   }).WithPosition(0,3).WithSize(5,1);
-  initializePose_=tab.Add("Initialize",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
+  nextTask_=tab.Add("Next task",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
       .WithPosition(5,3).WithSize(1,1).GetEntry();
   goToGoal_=tab.Add("Run",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
       .WithPosition(6,3).WithSize(1,1).GetEntry();
   stopNavigation_=tab.Add("Stop",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
       .WithPosition(7,3).WithSize(1,1).GetEntry();
-  initializePose_.SetBoolean(false); goToGoal_.SetBoolean(false); stopNavigation_.SetBoolean(false);
+  nextTask_.SetBoolean(false); goToGoal_.SetBoolean(false); stopNavigation_.SetBoolean(false);
 }
 bool RobotSubsystem::PositionDriverRunning() const {
-  return positionStage_>=PositionStage::WaitingLift && positionStage_<=PositionStage::FinalReference;
+  return positionStage_>=PositionStage::WaitingLift && positionStage_<=PositionStage::Lowering;
 }
 void RobotSubsystem::StopPositionDriver(const std::string& status) {
+  if (positionStage_==PositionStage::Lowering || positionStage_==PositionStage::PreparingTape) StopAutonomousLift();
   tapeSearch_.Abort(); positionStage_=PositionStage::Stopped; positionStatus_=status; routineNotice_.clear();
   if (navigation_.IsRunning()) navigation_.Abort();
   hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
 }
-void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start) {
+void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool nextTask) {
   const auto enter=[&](PositionStage stage,const std::string& status) {
     positionStage_=stage; positionStageTime_=now; positionStatus_=status;
   };
@@ -578,13 +575,35 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start) {
     if (!autonomousSession_ || !frc::DriverStation::GetInstance().IsDSAttached()) {
       positionStatus_="Enable Autonomous before Run"; return;
     }
-    nextPosition_=0; activePosition_=-1; // ROUTE and tape option come only from the compiled header.
+    nextPosition_=0; activePosition_=-1; // ROUTE and follow-up settings come only from the compiled header.
     tapeSearch_=TapeSearchController{};
-    tapeRoutine_.Abort(); navigationSelected_=true; routineNotice_.clear();
+    tapeRoutine_.Abort(); navigation_.Enter(); navigationSelected_=true; routineNotice_.clear();
     hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
     enter(PositionStage::WaitingLift,"Waiting for lift initialization");
   }
+  if (nextTask) {
+    routineNotice_.clear();
+    if (positionStage_==PositionStage::AwaitingTask) {
+      if (!lift_.HasLowerReference()) { StopPositionDriver("Calibrate lift before the tape/lowering task"); return; }
+      const double height=lift_.HeightMM(hardware_.GetLiftEncoderRaw());
+      if (height<lift_config::FRONT_SONAR_CLEAR_HEIGHT_MM-lift_config::POSITION_TOLERANCE_MM &&
+          !SetLiftTargetMM(lift_config::FRONT_SONAR_CLEAR_HEIGHT_MM)) {
+        StopPositionDriver(liftNotice_); return;
+      }
+      enter(PositionStage::PreparingTape,"Next task: preparing tape centring");
+    } else if (!PositionDriverRunning()) routineNotice_="Press Run to initialize and reach the tape approach first";
+  }
   if (!PositionDriverRunning()) return;
+  if (positionStage_==PositionStage::AwaitingTask) {
+    hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive(); return;
+  }
+  if (positionStage_==PositionStage::PreparingTape) {
+    hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
+    if (lift_.HeightMM(hardware_.GetLiftEncoderRaw())<lift_config::FRONT_SONAR_CLEAR_HEIGHT_MM-lift_config::POSITION_TOLERANCE_MM ||
+        !GoalNavigationRoutine::StationaryForReference(NavigationSample(now,dt))) return;
+    tapeSearch_.Start(navigation_.ObserveDrivingPose(NavigationSample(now,dt)),now);
+    enter(PositionStage::Scan,"Searching and centring on tape");
+  }
   if (positionStage_==PositionStage::WaitingLift) {
     hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
     if (autoLiftStartupActive_ || liftCalibration_.Running()) return;
@@ -605,8 +624,7 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start) {
   }
   if (positionStage_==PositionStage::Next) {
     if (nextPosition_>=position_driver_config::ROUTE_COUNT) {
-      if (position_driver_config::TAPE_AFTER_ROUTE) { tapeSearch_.Start(localization_.GetPose(),now); enter(PositionStage::Scan,"Searching robot-right for tape"); }
-      else enter(PositionStage::Complete,"Position sequence complete");
+      enter(PositionStage::AwaitingTask,"Position route complete - press Next task to centre on tape");
       return;
     }
     // Explicit guide positions are continuous pass-throughs; named task positions
@@ -641,7 +659,8 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start) {
     auto in=NavigationSample(now,dt);
     in.motion.pose=navigation_.ObserveDrivingPose(in);
     double levels[4]; for (int i=0;i<4;++i) levels[i]=cobraCheck_.BlackLevel(i);
-    tapeSearch_.Update(in.motion,levels,line_.communicationValid && cobraCheck_.Ready() && cobraCheck_.VoltagesValid(),lastSensorTime_);
+    tapeSearch_.Update(in.motion,levels,line_.communicationValid && cobraCheck_.Ready() && cobraCheck_.VoltagesValid(),lastSensorTime_,
+        GoalNavigationRoutine::StationaryForReference(in));
     positionStatus_=tapeSearch_.Status();
     if (tapeSearch_.Fault()) { StopPositionDriver(positionStatus_); return; }
     hardware_.SetAutonomousDriveEnabled(tapeSearch_.Running());
@@ -650,7 +669,24 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start) {
           localization_config::TELEOP_MAX_MOTOR_OUTPUT,dt);
     else hardware_.StopDrive();
     if (hardware_.HasDriveFault()) { StopPositionDriver(hardware_.GetDriveStatus()); return; }
-    if (tapeSearch_.Found()) enter(PositionStage::FinalReference,"Tape found; stopped wall reference");
+    if (tapeSearch_.Found()) enter(PositionStage::FinalReference,"Tape centred; stopped wall reference before retreat");
+    return;
+  }
+  if (positionStage_==PositionStage::Retreat) {
+    UpdateNavigation(now,dt);
+    positionStatus_="Moving backward "+DisplayNumber(position_driver_config::BACKWARD_AFTER_TAPE_MM,0)+" mm | "+navigation_.Status();
+    if (navigation_.GetState()==GoalNavigationRoutine::State::Fault || navigation_.GetState()==GoalNavigationRoutine::State::Aborted) {
+      StopPositionDriver(navigation_.Status()); return;
+    }
+    if (navigation_.GetState()==GoalNavigationRoutine::State::Complete) {
+      if (!SetLiftTargetMM(position_driver_config::LIFT_AFTER_TAPE_MM)) { StopPositionDriver(liftNotice_); return; }
+      enter(PositionStage::Lowering,"Retreat complete; lowering lift to "+DisplayNumber(position_driver_config::LIFT_AFTER_TAPE_MM,0)+" mm");
+    }
+    return;
+  }
+  if (positionStage_==PositionStage::Lowering) {
+    hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
+    if (liftPosition_.Reached()) enter(PositionStage::Complete,"Tape centred; backward move and lift lowering complete");
     return;
   }
   if (positionStage_!=PositionStage::FinalReference) return;
@@ -661,5 +697,9 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start) {
   const auto& goal=position_driver_config::ROUTE[activePosition_];
   const auto correction=navigation_.ReferenceStopped(in,goal.wallXMM,goal.wallYMM,std::max(positionStageTime_,driveStoppedSince_));
   localization_.CorrectAutonomousPosition(correction);
-  enter(PositionStage::Complete,"Tape found on CH"+std::to_string(tapeSearch_.Channel())+"; stopped reference complete");
+  const auto pose=navigation_.ObserveDrivingPose(NavigationSample(now,dt));
+  const double distance=position_driver_config::BACKWARD_AFTER_TAPE_MM;
+  const auto retreat=navigation_detail::BackwardGoal(pose,distance);
+  if (!navigation_.StartGoal(retreat,NavigationSample(now,dt))) { StopPositionDriver(navigation_.Status()); return; }
+  enter(PositionStage::Retreat,"Tape centred; moving backward "+DisplayNumber(distance,0)+" mm");
 }

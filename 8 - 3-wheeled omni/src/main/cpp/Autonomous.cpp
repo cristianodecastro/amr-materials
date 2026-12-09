@@ -334,55 +334,81 @@ void TapeAlignmentRoutine::Update(const TapeRoutineInput& in) {
 
 void TapeSearchController::Start(const RobotPose& pose,double now) {
   startPose_=pose; started_=now; activeTime_=travel_=forward_=left_=yaw_=0;
-  running_=true; found_=fault_=false; channel_=-1; heading_.Reset();
-  status_="Robot-right tape search; holding arrival heading";
+  running_=true; found_=fault_=acquired_=false; heading_.Reset();
+  centeredSince_=lostSince_=-1;
+  status_="Searching robot-right, then centring on CH1/CH2";
 }
-void TapeSearchController::Abort() { running_=false; forward_=left_=yaw_=0; heading_.Reset(); status_="Tape search stopped"; }
+void TapeSearchController::Abort() { running_=false; forward_=left_=yaw_=0; heading_.Reset(); status_="Tape centring stopped"; }
 void TapeSearchController::Fail(const std::string& reason) { Abort(); fault_=true; status_=reason; }
-void TapeSearchController::Update(const MotionInput& m,const double (&levels)[4],bool valid,double stamp) {
+void TapeSearchController::Update(const MotionInput& m,const double (&levels)[4],bool valid,double stamp,bool stationary) {
   const double oldForward=forward_,oldLeft=left_,oldYaw=yaw_; forward_=left_=yaw_=0;
   if (m.stopRequested) { Abort(); return; }
   if (!running_) return;
   if (!m.healthy || !robot_geometry::Finite(m.pose) || !std::isfinite(m.now) || !std::isfinite(m.dt) ||
       !std::isfinite(m.yawRateRadps) || m.dt<=0 || m.dt>localization_config::AUTO_MAX_SAMPLE_GAP_S) {
-    Fail("Tape search: control/IMU unavailable - stopped"); return;
+    Fail("Tape centring: control/IMU unavailable - stopped"); return;
   }
   travel_=std::hypot(m.pose.x_MM-startPose_.x_MM,m.pose.y_MM-startPose_.y_MM);
   const bool fresh=valid && std::isfinite(stamp) && stamp>=started_ && stamp<=m.now &&
       m.now-stamp<=localization_config::SENSOR_STALE_S;
-  const int detected=DetectedChannel(levels,fresh);
-  if (detected>=0) {
-    channel_=detected; found_=true; running_=false; heading_.Reset();
-    status_="Tape found on CH"+std::to_string(channel_)+" - stopped"; return;
-  }
-  if (travel_>=position_driver_config::SCAN_MAX_TRAVEL_MM || activeTime_>=position_driver_config::SCAN_TIMEOUT_S) {
-    Fail("Tape not found within scan distance/time - stopped"); return;
-  }
-  if (!fresh) { heading_.Reset(); status_="Waiting for fresh valid Cobra data"; return; }
+  if (!fresh) { heading_.Reset(); centeredSince_=-1; status_="Waiting for fresh valid Cobra data"; return; }
   for (double level:levels) if (!std::isfinite(level) || level<0 || level>1) {
-    heading_.Reset(); status_="Waiting for valid Cobra levels"; return;
+    heading_.Reset(); centeredSince_=-1; status_="Waiting for valid Cobra levels"; return;
   }
   const double step=std::min(m.dt,localization_config::AUTO_MAX_CONTROL_STEP_S);
+  activeTime_+=m.dt;
   const auto issue=heading_.CheckFeedback(oldYaw,m.yawRateRadps,step);
   if (!issue.empty()) { Fail(issue); return; }
-  // Scan perpendicular to the arrival front direction, holding that heading
-  // and cross-track coordinate. No position or heading is tied to ST1.
+  const double headingError=robot_geometry::Wrap(startPose_.headingRad-m.pose.headingRad);
+  yaw_=heading_.Request(headingError,oldYaw,m.yawRateRadps,step,heading_control_config::HEADING_TOLERANCE_RAD);
+  if (Centered(levels,true)) {
+    // Neutral XY first, then verify fresh tape readings while physically still.
+    status_="CH1/CH2 centred; stopping and verifying";
+    if (stationary && std::fabs(headingError)<=heading_control_config::HEADING_TOLERANCE_RAD) {
+      if (centeredSince_<0) centeredSince_=m.now;
+      if (stamp>=centeredSince_ && stamp-centeredSince_>=position_driver_config::CENTER_SETTLE_S) {
+        found_=true; running_=false; yaw_=0; heading_.Reset();
+        status_="Tape centred on CH1/CH2 - stopped";
+      }
+    } else centeredSince_=-1;
+    return;
+  }
+  centeredSince_=-1;
+  if (travel_>=position_driver_config::SCAN_MAX_TRAVEL_MM || activeTime_>=position_driver_config::SCAN_TIMEOUT_S) {
+    Fail("Tape not centred within scan distance/time - stopped"); return;
+  }
+  const int detected=DetectedChannel(levels,true);
+  if (detected>=0) { acquired_=true; lostSince_=-1; }
+  else if (acquired_) {
+    if (lostSince_<0) lostSince_=m.now;
+    if (m.now-lostSince_>=position_driver_config::TAPE_LOST_S) acquired_=false;
+  }
+  double lateral=-position_driver_config::SCAN_SPEED_MMPS; // robot-right until tape is acquired
+  if (acquired_) {
+    const double low=*std::min_element(levels,levels+4),high=*std::max_element(levels,levels+4);
+    const double error=BalanceError(levels);
+    if (high-low<position_driver_config::CENTER_OUTER_CONTRAST || std::fabs(error)<1e-6) {
+      // Equal white/black or symmetric outer-only readings cannot establish a centre.
+      yaw_=0; heading_.Reset(); status_="Tape pattern ambiguous; waiting for centre contrast"; return;
+    }
+    const double magnitude=std::min(position_driver_config::SCAN_SPEED_MMPS,
+        std::max(position_driver_config::CENTER_MIN_SPEED_MMPS,std::fabs(error)*position_driver_config::CENTER_KP_MMPS));
+    lateral=error>0?magnitude:-magnitude;
+  }
+  // Hold the starting heading and forward coordinate while scanning laterally.
   const double startAngle=robot_geometry::ArenaAngle(startPose_.headingRad);
   const double crossError=std::cos(startAngle)*(startPose_.x_MM-m.pose.x_MM)+
       std::sin(startAngle)*(startPose_.y_MM-m.pose.y_MM);
   const double correction=std::fabs(crossError)>position_driver_config::SCAN_CROSS_DEADBAND_MM?
       std::max(-position_driver_config::SCAN_CROSS_MAX_MMPS,std::min(position_driver_config::SCAN_CROSS_MAX_MMPS,
           position_driver_config::SCAN_CROSS_KP*crossError)):0;
-  const double worldX=std::sin(startAngle)*position_driver_config::SCAN_SPEED_MMPS+std::cos(startAngle)*correction;
-  const double worldY=-std::cos(startAngle)*position_driver_config::SCAN_SPEED_MMPS+std::sin(startAngle)*correction;
+  const double worldX=-std::sin(startAngle)*lateral+std::cos(startAngle)*correction;
+  const double worldY=std::cos(startAngle)*lateral+std::sin(startAngle)*correction;
   const double angle=robot_geometry::ArenaAngle(m.pose.headingRad);
   const double wantedForward=std::cos(angle)*worldX+std::sin(angle)*worldY;
   const double wantedLeft=-std::sin(angle)*worldX+std::cos(angle)*worldY;
   const double df=wantedForward-oldForward,dl=wantedLeft-oldLeft,change=std::hypot(df,dl);
   const double fraction=change>0?std::min(1.0,position_driver_config::SCAN_ACCEL_MMPS2*step/change):1;
   forward_=oldForward+df*fraction; left_=oldLeft+dl*fraction;
-  yaw_=heading_.Request(robot_geometry::Wrap(startPose_.headingRad-m.pose.headingRad),
-      oldYaw,m.yawRateRadps,step);
-  activeTime_+=m.dt;
-  status_="Scanning robot-right; holding arrival heading";
+  status_=acquired_?"Centring on tape; holding arrival heading":"Scanning robot-right; holding arrival heading";
 }

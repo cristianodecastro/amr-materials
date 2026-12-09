@@ -1,7 +1,8 @@
 #pragma once
 #include "RobotTypes.h"
 
-// Configuration only. Route and initialization first; hardware and tuning below.
+// Configuration only. Route first, CONTROLLER GAINS AND FILTERS next,
+// then hardware, limits and tolerances. All units are mm unless stated otherwise.
 
 // EDIT HERE FIRST. Units: mm and degrees. Heading 0=north, -90=east, +90=west.
 // For each waypoint: name, X, Y, heading, stop, X-wall, Y-wall.
@@ -23,15 +24,109 @@ static constexpr Waypoint INITIAL_POSITION=START;
 static constexpr bool SET_INITIAL_HEADING=true; // false keeps the current gyro frame
 static constexpr Waypoint ROUTE[]={WEST_CLEARANCE,STORAGE_LEFT,ST1};
 static constexpr unsigned ROUTE_COUNT=sizeof(ROUTE)/sizeof(ROUTE[0]);
-static constexpr bool TAPE_AFTER_ROUTE=false;
-
-// Optional robot-right tape scan.
+// After ROUTE, wait for Next task before scanning and centring on tape.
 static constexpr double SCAN_SPEED_MMPS=60,SCAN_ACCEL_MMPS2=80;
-static constexpr double SCAN_CROSS_KP=1,SCAN_CROSS_MAX_MMPS=30,SCAN_CROSS_DEADBAND_MM=10;
+static constexpr double SCAN_CROSS_MAX_MMPS=30,SCAN_CROSS_DEADBAND_MM=10;
 static constexpr double SCAN_MAX_TRAVEL_MM=300,SCAN_TIMEOUT_S=20;
 static constexpr double TAPE_BLACK_LEVEL=0.55;
 static constexpr unsigned TAPE_CHANNEL_MASK=0xF;
+static constexpr double CENTER_MIN_SPEED_MMPS=30;
+static constexpr double CENTER_LEVEL_TOLERANCE=0.10,CENTER_OUTER_CONTRAST=0.20;
+static constexpr double CENTER_SETTLE_S=0.30,TAPE_LOST_S=0.40;
+// Automatic follow-up after centring: retreat first, then lower the lift.
+static constexpr double BACKWARD_AFTER_TAPE_MM=150,LIFT_AFTER_TAPE_MM=10;
 }
+
+// ============================================================================
+// CONTROLLER GAINS AND FILTERS -- edit gains HERE, not in the controller .cpp.
+// Each constant is defined once. The same namespaces reopen below for IO/limits.
+// Change one coefficient at a time. KP increases response to position/angle error;
+// damping reduces the command while already moving toward the target. Larger
+// filter times smooth measurements more but also delay the observed response.
+// Speed/PWM caps, minimum duties, ramps and tolerances remain in their named
+// sections below; a gain cannot override those limits or the 15% drive floor.
+// No integral (KI) gain is used by these controllers.
+// ============================================================================
+
+// AUTONOMOUS HEADING: used during route travel, final approach and retreat.
+namespace navigation_config {
+// Units: (rad/s)/rad = 1/s. Larger = stronger yaw correction; reduce if hunting.
+// Final and transit heading corrections share this gain (not Teleop).
+static constexpr double TRANSIT_HEADING_KP=1.5;
+// Fraction 0..1 of a new stable wall-bias observation accepted per update.
+// Larger = faster sensor assistance, more sensitivity to noise. Still bounded
+// by WALL_MAX_STEP_MM; global odometry is only corrected while stopped.
+static constexpr double WALL_BLEND=0.25;
+}
+
+// HEADING HOLD: tape tasks use this KP; navigation supplies its own KP above.
+namespace heading_control_config {
+// Units: 1/s. Larger = stronger correction toward the held tape-task heading.
+static constexpr double HOLD_HEADING_KP=2.4;
+// Dimensionless yaw-rate damping shared by navigation and tape heading control:
+// yaw request = KP * angle error(rad) - damping * measured yaw rate(rad/s).
+// Larger = less drive while already turning toward the goal; too large can
+// release power too early. This does not steer Teleop.
+static constexpr double HOLD_YAW_RATE_DAMPING=0.65;
+}
+
+// NEXT TASK: tape centring after the position route (Navigation tab).
+namespace position_driver_config {
+// Units: (mm/s)/mm = 1/s. Holds the forward coordinate during sideways scanning.
+// Larger = stronger cross-track correction, capped by SCAN_CROSS_MAX_MMPS.
+static constexpr double SCAN_CROSS_KP=1;
+// Units: mm/s per normalized four-channel tape-balance error.
+// Larger = faster lateral centring; too large may oscillate across the tape.
+// CENTER_MIN_SPEED_MMPS and SCAN_SPEED_MMPS bound the resulting request.
+static constexpr double CENTER_KP_MMPS=100;
+}
+
+// STANDALONE TAPE TESTS: Sensing tab, separate from Next task.
+namespace position_control_config {
+// Units: 1/s. Tape-test XY approach speed starts from distance error(mm) * KP.
+// Larger = faster approach, subject to braking, acceleration and speed limits.
+// The route/retreat controller uses a braking envelope, not this XY KP.
+static constexpr double POSITION_KP=1.5;
+// Seconds. Filters measured chassis speed used for tape-test waypoint braking.
+static constexpr double VELOCITY_FILTER_S=0.08;
+}
+namespace tape_test_config {
+// Units: mm/s per normalized CH1-minus-CH2 black-level difference.
+// Larger = stronger centring corrections; the tape-test min/max speeds apply.
+static constexpr double CENTER_KP_MMPS=100;
+}
+
+// Z LIFT: shared normal height control in Teleop and Autonomous; calibration
+// uses fixed duties instead and is unaffected by these gains.
+namespace lift_config {
+// PWM fraction per mm of height error (0.015 = 1.5 percentage points per mm).
+// Larger = stronger position correction, still capped by UP/DOWN_OUTPUT.
+static constexpr double POSITION_KP=0.015;
+// PWM fraction per (mm/s). Output = POSITION_KP * error - VELOCITY_KD * speed.
+// Larger = more damping while approaching the requested height.
+static constexpr double VELOCITY_KD=0.001;
+// Seconds. Filters encoder-derived lift speed before applying the damping.
+static constexpr double VELOCITY_FILTER_S=0.08;
+}
+
+// DRIVE SPEED DISPLAY/MONITORING: encoders do not trim individual wheel PWM.
+namespace wheel_drive_config {
+// Seconds. Larger = steadier measured wheel speed, with more monitoring lag.
+static constexpr double SPEED_FILTER_S=0.060;
+}
+
+// TELEOP POSE DISPLAY ONLY: these do not steer motors or feed Autonomous XY/yaw.
+namespace teleop_odometry_config {
+// Fraction 0..1 weighting the acceleration-predicted velocity versus encoders
+// at the nominal control period. Larger = more accelerometer influence/noise.
+static constexpr double ACCEL_VELOCITY_BLEND=0.15;
+// Seconds. Larger = slower tracking of accelerometer bias while stationary.
+static constexpr double ACCEL_BIAS_TRACK_TAU_S=0.75;
+// Fraction 0..1 correcting the displayed gyro-rate prediction toward navX yaw
+// each update. Larger = faster tracking of the reported absolute yaw.
+static constexpr double YAW_AHRS_CORRECTION=0.25;
+}
+// ====================== END CONTROLLER GAINS AND FILTERS =====================
 
 // Measured centre-to-outside distances, independent of wheel/sensor offsets.
 namespace robot_bounds_config {
@@ -141,12 +236,11 @@ static constexpr double DEFAULT_HEIGHT_MM=TRAVEL_MM;
 static constexpr bool CALIBRATE_ON_FIRST_AUTONOMOUS=true;
 static constexpr double FRONT_SONAR_CLEAR_HEIGHT_MM=120;
 static constexpr double MM_PER_ENCODER_COUNT=TRAVEL_MM/FULL_STROKE_COUNTS;
-// Normal height controller: output = KP*error - KD*measured vertical speed.
-static constexpr double POSITION_KP=0.015,VELOCITY_KD=0.001; // +25% position-error-to-duty gain
+// Normal height gains/filter are in CONTROLLER GAINS AND FILTERS above.
 static constexpr double POSITION_TOLERANCE_MM=1.0,POSITION_SETTLE_S=0.15;
 static constexpr double MIN_RUNNING_OUTPUT=0.15;
 static constexpr double OUTPUT_RISE_PER_S=0.8,OUTPUT_FALL_PER_S=1.6;
-static constexpr double VELOCITY_FILTER_S=0.08,MAX_CONTROL_STEP_S=0.05;
+static constexpr double MAX_CONTROL_STEP_S=0.05;
 static_assert(FULL_STROKE_COUNTS>0 && TRAVEL_MM>0 && MIN_RUNNING_OUTPUT>0 &&
               DEFAULT_HEIGHT_MM>=0 && DEFAULT_HEIGHT_MM<=TRAVEL_MM &&
               MIN_RUNNING_OUTPUT<=UP_OUTPUT && MIN_RUNNING_OUTPUT<=DOWN_OUTPUT,
@@ -173,7 +267,7 @@ static constexpr double VECTOR_PEAK_FLOOR_MULTIPLIER=2;
 static constexpr double AUTO_NEUTRAL_WHEEL_RATIO=0.10; // fraction of largest wheel request
 static constexpr double COMMAND_STOP_MMPS=0.01,COMMAND_STOP_RADPS=0.0001;
 static constexpr double MAX_PLAUSIBLE_SPEED_FACTOR=3;
-static constexpr double SPEED_FILTER_S=0.060,SPEED_WINDOW_S=0.060,MAX_SAMPLE_S=0.10;
+static constexpr double SPEED_WINDOW_S=0.060,MAX_SAMPLE_S=0.10;
 static constexpr double ZERO_SPEED_MMPS=0.5;
 static constexpr double STALL_REQUEST_MMPS=20,STALL_MEASURED_MMPS=3,STALL_OUTPUT=0.12,STALL_TIMEOUT_S=1;
 static constexpr double DIRECTION_GRACE_S=0.30,WRONG_DIRECTION_TIMEOUT_S=0.25;
@@ -190,10 +284,10 @@ static constexpr double ENCODER_COUNT_EPSILON=0;
 
 // Observational manual-mode pose display; never steers Teleop or feeds Auto.
 namespace teleop_odometry_config {
-static constexpr double ACCEL_DEADBAND_G=0.005,ACCEL_VELOCITY_BLEND=0.15;
-static constexpr double ACCEL_MAX_PLAUSIBLE_G=0.5,ACCEL_BIAS_TRACK_TAU_S=0.75;
+static constexpr double ACCEL_DEADBAND_G=0.005;
+static constexpr double ACCEL_MAX_PLAUSIBLE_G=0.5;
 static constexpr double ENCODER_STATIONARY_MMPS=3,GYRO_STATIONARY_DPS=0.5;
-static constexpr double ACCEL_MAX_VELOCITY_CORRECTION_MMPS=20,YAW_AHRS_CORRECTION=0.25;
+static constexpr double ACCEL_MAX_VELOCITY_CORRECTION_MMPS=20;
 static constexpr double GRAVITY_MM_PER_S2=9806.65;
 }
 
@@ -211,7 +305,6 @@ static constexpr double HEADING_TOLERANCE_RAD=FINAL_HEADING_TOLERANCE_DEG*robot_
 static constexpr double STATIONARY_SPEED_MMPS=8,STATIONARY_YAW_DPS=0.5;
 static constexpr double HOLD_HEADING_DEADBAND_DEG=0.25;
 static constexpr double HOLD_HEADING_DEADBAND_RAD=HOLD_HEADING_DEADBAND_DEG*robot_geometry::PI/180;
-static constexpr double HOLD_HEADING_KP=2.4,HOLD_YAW_RATE_DAMPING=0.65;
 static constexpr double HOLD_YAW_ACCEL_DPS2=180;
 static constexpr double HOLD_YAW_ACCEL_RADPS2=HOLD_YAW_ACCEL_DPS2*robot_geometry::PI/180;
 static constexpr double HOLD_BRAKE_RESPONSE_S=0.18,HOLD_RECHECK_S=0.060;
@@ -225,7 +318,7 @@ static constexpr double YAW_DIRECTION_CHECK_MIN_RADPS=YAW_DIRECTION_CHECK_MIN_DP
 static constexpr double YAW_RESPONSE_SETTLE_S=0.30;
 }
 
-// Navigation control: all currently used limits and gains stay together.
+// Navigation limits/tolerances. Gains are in the single tuning section above.
 namespace navigation_config {
 // FINAL POSE
 static constexpr double POSITION_TOLERANCE_MM=10;
@@ -237,7 +330,6 @@ static constexpr double FINAL_BRAKE_RESPONSE_S=0.18;
 static constexpr double SPEED_MMPS=350,ACCEL_MMPS2=300;
 // TRANSIT HEADING: hysteresis prevents repeated small corrections.
 static constexpr double TRANSIT_HEADING_START_DEG=12,TRANSIT_HEADING_RELEASE_DEG=6;
-static constexpr double TRANSIT_HEADING_KP=1.0;
 // Navigation-only rotation tuning. Teleop retains 90 deg/s; tape retains its
 // separate 20 deg/s default. These values also apply on the final leg.
 static constexpr double MAX_YAW_RATE_DPS=120;
@@ -255,7 +347,7 @@ static constexpr double LOOKAHEAD_MM=100,CORNER_BLEND_MM=25;
 static constexpr double MIN_SEGMENT_MM=1;
 static constexpr unsigned MAX_INTERMEDIATE_POINTS=32;
 // Conservative wall association and complementary XY correction, Auto only.
-static constexpr double WALL_MAX_INNOVATION_MM=100,WALL_BLEND=0.25,WALL_MAX_STEP_MM=5;
+static constexpr double WALL_MAX_INNOVATION_MM=100,WALL_MAX_STEP_MM=5;
 static constexpr double WALL_HISTORY_S=0.6,REFERENCE_MIN_COMPONENT=0.95;
 // Three independent observations must agree before ranges steer the driving pose.
 static constexpr double WALL_SAMPLE_SPREAD_MM=20;
@@ -264,9 +356,9 @@ static constexpr double WALL_SAMPLE_SPREAD_MM=20;
 // continuous final-leg tuning lives in navigation_config above.
 namespace position_control_config {
 static constexpr double POSITION_TOLERANCE_MM=navigation_config::POSITION_TOLERANCE_MM;
-static constexpr double POSITION_KP=1.5,MIN_APPROACH_MMPS=120;
+static constexpr double MIN_APPROACH_MMPS=120;
 static constexpr double NEAR_TARGET_MM=60,CAPTURE_RADIUS_RATIO=0.7;
-static constexpr double BRAKE_RESPONSE_S=0.18,VELOCITY_FILTER_S=0.08;
+static constexpr double BRAKE_RESPONSE_S=0.18;
 static constexpr double CORRECTION_MAX_S=0.50,CORRECTION_REST_S=0.18,WAYPOINT_SETTLE_S=0.30;
 }
 // Explicit-start corner reference and tape approach. Arena +X east, +Y north.
@@ -277,7 +369,7 @@ static constexpr double LEFT_WALL_X_MM=0,REAR_WALL_Y_MM=0;
 static constexpr double DRIVE_SPEED_MMPS=localization_config::TELEOP_SPEED_MMPS;
 static constexpr double DRIVE_ACCEL_MMPS2=localization_config::TELEOP_ACCELERATION_MMPS2;
 static constexpr double DRIVE_TIMEOUT_S=35;
-static constexpr double SCAN_SPEED_MMPS=60,SCAN_ACCEL_MMPS2=80,CENTER_MIN_SPEED_MMPS=30,CENTER_KP_MMPS=100;
+static constexpr double SCAN_SPEED_MMPS=60,SCAN_ACCEL_MMPS2=80,CENTER_MIN_SPEED_MMPS=30;
 static constexpr double SCAN_MAX_TRAVEL_MM=300,SCAN_TIMEOUT_S=20,TAPE_ACQUIRE_LEVEL=0.40;
 static constexpr double CENTER_BLACK_MIN=0.55,CENTER_LEVEL_TOLERANCE=0.10,CENTER_VOLTAGE_TOLERANCE_V=0.20;
 static constexpr double CENTER_OUTER_CONTRAST=0.20,TAPE_SETTLE_S=0.30,TAPE_LOST_S=0.40;
