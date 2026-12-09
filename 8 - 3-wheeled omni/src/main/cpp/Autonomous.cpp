@@ -115,7 +115,7 @@ void TapeSearchController::Update(const MotionInput& m,const double (&levels)[4]
     if (lostSince_<0) lostSince_=m.now;
     if (m.now-lostSince_>=position_driver_config::TAPE_LOST_S) acquired_=false;
   }
-  double lateral=-position_driver_config::SCAN_SPEED_MMPS; // robot-right until tape is acquired
+  double rightward=position_driver_config::SCAN_SPEED_MMPS;
   if (acquired_) {
     const double low=*std::min_element(levels,levels+4),high=*std::max_element(levels,levels+4);
     const double error=BalanceError(levels);
@@ -125,7 +125,8 @@ void TapeSearchController::Update(const MotionInput& m,const double (&levels)[4]
           position_driver_config::CENTER_I_LIMIT_MMPS,base,position_driver_config::SCAN_SPEED_MMPS);
       const double magnitude=std::min(position_driver_config::SCAN_SPEED_MMPS,
           std::max(position_driver_config::CENTER_MIN_SPEED_MMPS,std::fabs(base+correction)));
-      lateral=error>0?magnitude:-magnitude;
+      // Positive balance means the tape is left of centre, so move left to follow it.
+      rightward=error>0?-magnitude:magnitude;
     } else {
       // Equal partial levels cannot identify centre. Continue robot-right
       // instead of stopping forever at the old CH1/CH2-only pattern.
@@ -143,8 +144,8 @@ void TapeSearchController::Update(const MotionInput& m,const double (&levels)[4]
         position_driver_config::SCAN_CROSS_I_LIMIT_MMPS,base,position_driver_config::SCAN_CROSS_MAX_MMPS);
     correction=std::max(-position_driver_config::SCAN_CROSS_MAX_MMPS,std::min(position_driver_config::SCAN_CROSS_MAX_MMPS,base+integral));
   } else crossIntegral_.Reset();
-  const double worldX=-std::sin(startAngle)*lateral+std::cos(startAngle)*correction;
-  const double worldY=std::cos(startAngle)*lateral+std::sin(startAngle)*correction;
+  const double worldX=std::sin(startAngle)*rightward+std::cos(startAngle)*correction;
+  const double worldY=-std::cos(startAngle)*rightward+std::sin(startAngle)*correction;
   const double angle=robot_geometry::ArenaAngle(m.pose.headingRad);
   const double wantedForward=std::cos(angle)*worldX+std::sin(angle)*worldY;
   const double wantedLeft=-std::sin(angle)*worldX+std::cos(angle)*worldY;

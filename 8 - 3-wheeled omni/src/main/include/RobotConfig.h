@@ -14,7 +14,7 @@ static constexpr Waypoint STORAGE_LEFT   ={"Storage left",       270,1750,-90,tr
 static constexpr Waypoint STORAGE_RIGHT  ={"Storage right",     1700,1700, 90,true, 2000,2000};
 static constexpr Waypoint DELIVERY_LEFT  ={"Delivery left",      300, 400,  0,true,    0,   0};
 static constexpr Waypoint DELIVERY_RIGHT ={"Delivery right",    1700, 400, 90,true, 2000,   0};
-static constexpr Waypoint ST1            ={"ST1",                500,1760,-90,true,    0,2000};
+static constexpr Waypoint TS1            ={"Tape storage 1",    500,1760,-90,true,    0,2000};
 static constexpr Waypoint INTERMEDIATE_LEFT ={"Intermediate left", 500,900,-90,false};
 static constexpr Waypoint INTERMEDIATE_RIGHT={"Intermediate right",1500,900,-90,false};
 static constexpr Waypoint WEST_CLEARANCE ={"West clearance",     270, 900,-90,false,   0,  -1};
@@ -22,7 +22,7 @@ static constexpr Waypoint WEST_CLEARANCE ={"West clearance",     270, 900,-90,fa
 // Choose initial placement and the exact route. No hidden route generation.
 static constexpr Waypoint INITIAL_POSITION=START;
 static constexpr bool SET_INITIAL_HEADING=true; // false keeps the current gyro frame
-static constexpr Waypoint ROUTE[]={WEST_CLEARANCE,STORAGE_LEFT,ST1};
+static constexpr Waypoint ROUTE[]={WEST_CLEARANCE,STORAGE_LEFT,TS1};
 static constexpr unsigned ROUTE_COUNT=sizeof(ROUTE)/sizeof(ROUTE[0]);
 // After ROUTE, wait for Next task before scanning and centring on tape.
 static constexpr double SCAN_SPEED_MMPS=60,SCAN_ACCEL_MMPS2=80;
@@ -82,7 +82,7 @@ namespace heading_control_config {
 // yaw request = KP * angle error(rad) + I - damping * measured yaw rate(rad/s).
 // Larger = less drive while already turning toward the goal; too large can
 // release power too early. This does not steer Teleop.
-static constexpr double HOLD_YAW_RATE_DAMPING=0.65;
+static constexpr double HOLD_YAW_RATE_DAMPING=0.35;
 }
 
 // NEXT TASK: tape centring after the position route (Navigation tab).
@@ -362,8 +362,8 @@ static constexpr double TRANSIT_HEADING_START_DEG=12,TRANSIT_HEADING_RELEASE_DEG
 // separate 20 deg/s default. These values also apply on the final leg.
 static constexpr double MAX_YAW_RATE_DPS=120;
 static constexpr double MAX_YAW_RATE_RADPS=MAX_YAW_RATE_DPS*robot_geometry::PI/180;
-// Breakaway yaw floor, not a motor trim. Zero/braking/tolerance bypass it.
-static constexpr double MIN_YAW_RATE_DPS=40;
+// Optional minimum yaw request. Keep zero to preserve the acceleration ramp.
+static constexpr double MIN_YAW_RATE_DPS=0;
 static constexpr double MIN_YAW_RATE_RADPS=MIN_YAW_RATE_DPS*robot_geometry::PI/180;
 static constexpr double TRANSIT_HEADING_START_RAD=TRANSIT_HEADING_START_DEG*robot_geometry::PI/180;
 static constexpr double TRANSIT_HEADING_RELEASE_RAD=TRANSIT_HEADING_RELEASE_DEG*robot_geometry::PI/180;

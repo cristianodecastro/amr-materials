@@ -38,7 +38,7 @@ Before this Auto-only scaling, wheel requests below **AUTO_NEUTRAL_WHEEL_RATIO=0
 
 There are no individual motor trims, early-wheel holds or extra wheel-output ramps. Chassis limits remain half the estimated no-load wheel speed, 90% maximum electrical output, 400 mm/s^2 translation acceleration, and 90 deg/s rotation with 45 deg/s^2 acceleration. Chassis braking still reaches a true zero, which bypasses the running-duty floor.
 
-## Four-tab dashboard and position driver (P8-r59)
+## Four-tab dashboard and position driver (P8-r60)
 
 Exactly four custom tabs are published, each within **8 columns x 4 rows**:
 
@@ -67,7 +67,7 @@ Each waypoint row has these fields:
 | stop | true = task stop; false = pass-through guide |
 | X-wall, Y-wall | Global obstacle coordinates for optional stopped references; -1 skips that axis |
 
-Existing named values are **START**, **STORAGE_LEFT**, **STORAGE_RIGHT**, **DELIVERY_LEFT**, **DELIVERY_RIGHT**, **ST1**, **INTERMEDIATE_LEFT**, **INTERMEDIATE_RIGHT**, and **WEST_CLEARANCE**. Their poses retain the previous numerical values. Shared data types are in RobotTypes.h; RobotConfig.h contains settings, not lookup/selection algorithms.
+Existing named values are **START**, **STORAGE_LEFT**, **STORAGE_RIGHT**, **DELIVERY_LEFT**, **DELIVERY_RIGHT**, **TS1** (Tape storage 1), **INTERMEDIATE_LEFT**, **INTERMEDIATE_RIGHT**, and **WEST_CLEARANCE**. Their poses retain the previous numerical values. Shared data types are in RobotTypes.h; RobotConfig.h contains settings, not lookup/selection algorithms.
 
 Choose **INITIAL_POSITION=START** (or another named waypoint) and edit its row as needed. Every new **Run** initializes automatically; the robot must physically be at that configured placement. Once stopped, it installs that pose as the X/Y baseline and refines eligible axes with valid, consistent wall readings. An unobserved axis uses the configured placement, rather than retaining an estimate from a previous run. Ordinary arrival references remain incremental: they never reset the robot to a named pose.
 
@@ -93,7 +93,7 @@ Inside **position_driver_config**, the current route is:
 
     static constexpr Waypoint INITIAL_POSITION=START;
     static constexpr bool SET_INITIAL_HEADING=true;
-    static constexpr Waypoint ROUTE[]={WEST_CLEARANCE,STORAGE_LEFT,ST1};
+    static constexpr Waypoint ROUTE[]={WEST_CLEARANCE,STORAGE_LEFT,TS1};
 
 Change waypoint rows to edit numerical coordinates. Add, remove or reorder waypoint names in ROUTE to change the path. For one destination, use a single entry such as ROUTE[]={STORAGE_LEFT}. There is no hidden route generation: include all guides needed for clearance. For example, a cross-court transfer can explicitly use INTERMEDIATE_LEFT, INTERMEDIATE_RIGHT, DELIVERY_RIGHT. Build and deploy after edits. Navigation status displays the current guide's name and coordinates, advancing to the destination when that leg begins.
 
@@ -111,7 +111,7 @@ Run while Autonomous is enabled executes the compiled route, automatically apply
 | --- | --- | --- |
 | West clearance | (270,900,-90) | 70 mm to west wall; front tip 60 mm west of horizontal-wall end |
 | Storage left | (270,1750,-90) | 70 mm to west wall and 50 mm to north wall |
-| ST1 | (500,1760,-90), retained | 40 mm to north wall |
+| TS1 (Tape storage 1) | (500,1760,-90), retained | 40 mm to north wall |
 
 At Storage left, an unobstructed **rear sonar should read approximately 97 mm** (270-173), and **left IR approximately 190 mm** (2000-1750-60). At West clearance the left beam passes outside the horizontal wall's finite span; the outer north wall is beyond the IR's rated/configured range. An invalid left IR there is not a motion failure.
 
@@ -125,9 +125,9 @@ These are command-side clearance/braking limits, not a physical collision-free g
 
 ### Line alignment after the position route
 
-After the compiled route finishes at ST1, the chassis stays stopped and Navigation displays **Next ready**. Press **Next task** once to search and centre on the line. Early/repeated presses are not queued and cannot skip route stages. Run and Next task move the robot only in enabled Autonomous. Navigation Stop, Disable or a mode change cancels the sequence without automatic resumption.
+After the compiled route finishes at TS1, the chassis stays stopped and Navigation displays **Next ready**. Press **Next task** once to search and centre on the line. Early/repeated presses are not queued and cannot skip route stages. Run and Next task move the robot only in enabled Autonomous. Navigation Stop, Disable or a mode change cancels the sequence without automatic resumption.
 
-The scan moves robot-right, holding the actual arrival heading and cross-track position. At ST1 heading -90 this is arena south/-Y. Normalized Cobra levels guide lateral correction, but the observed arrival pattern is now **all four raw voltages near their black reference: 4.997559 V, shown as 4.998 V**. Each must be within **CENTER_BLACK_TOLERANCE_V=0.05 V** of its own supplied reference. There is no requirement for lighter outer channels. White, partial coverage and invalid data cannot complete the task. A matching pattern must remain fresh for 0.30 seconds while chassis outputs and measured motion are stopped.
+The scan moves robot-right, holding the actual arrival heading and cross-track position. At TS1 heading -90 this is arena south/-Y. Normalized Cobra levels guide lateral correction, but the observed arrival pattern is now **all four raw voltages near their black reference: 4.997559 V, shown as 4.998 V**. Each must be within **CENTER_BLACK_TOLERANCE_V=0.05 V** of its own supplied reference. There is no requirement for lighter outer channels. White, partial coverage and invalid data cannot complete the task. A matching pattern must remain fresh for 0.30 seconds while chassis outputs and measured motion are stopped.
 
 If a partial pattern provides insufficient directional contrast, the controller continues the robot-right scan within the existing distance/time limits instead of stopping at an equal CH1/CH2-only pattern. **CENTER_MIN_CONTRAST=0.20** controls directional steering confidence, not the all-four-channel acceptance test. Full saturation confirms tape coverage under the whole array; positions within a saturated patch cannot be distinguished by these voltages alone.
 
@@ -137,7 +137,7 @@ Edit **BACKWARD_AFTER_TAPE_MM** and **LIFT_AFTER_TAPE_MM** beside the route in R
 
 The first-enable lift calibration remains unchanged. Before tape scanning, a previously lowered lift is raised to the existing 120 mm front-sonar clearance height if necessary; it remains raised during the retreat.
 
-Defaults in **position_driver_config**: search/centre cap 60 mm/s, acceleration 80 mm/s^2, centre minimum request 30 mm/s, 300 mm or 20 seconds of valid scanning, black threshold 0.55, CH0..CH3 mask 0xF. Invalid Cobra data commands zero and waits; it cannot declare success. There is no fixed ST1 X/heading in the search controller.
+Defaults in **position_driver_config**: search/centre cap 60 mm/s, acceleration 80 mm/s^2, centre minimum request 30 mm/s, 300 mm or 20 seconds of valid scanning, black threshold 0.55, CH0..CH3 mask 0xF. Invalid Cobra data commands zero and waits; it cannot declare success. There is no fixed TS1 X/heading in the search controller.
 
 Sensing displays sensor values and read-only **Line alignment** status. Navigation **Next task** is the single line-alignment entry point, and Navigation **Stop** cancels the sequence. The old standalone left/right approaches, their XY controller, duplicated centring gains and dashboard buttons have been removed.
 
@@ -165,7 +165,7 @@ Camera acquisition remains on demand. Take photo opens USB only for capture, clo
 
 Final named stops use 10 mm / 1 degree and a stationary settle. Guides use relaxed tolerances and continuous lookahead; translation and rotation overlap. The following motion/heading settings are unchanged by the dashboard consolidation.
 
-During transit, heading correction starts above **12 degrees** of error and releases near **6 degrees**. The yaw cap is **120 deg/s throughout Navigation**, and the user-confirmed shared heading gains are **HEADING_KP=1.0**, **HEADING_KI=0.02**. Teleop retains 90 deg/s and tape retains its own limit. Active Navigation yaw requests have a **40 deg/s minimum**, with exact zero retained for tolerance, braking/coasting and hold recheck. The minimum bypasses the ineffective lowest part of the yaw ramp; ramping continues above it. A low-speed pure turn uses at least the global 20% drive electrical floor. Tape and Teleop do not receive this new minimum. The same heading Kp/Ki pair applies throughout navigation and line alignment; their yaw caps remain separate. On the final leg the target is the actual goal heading, so a large requested turn starts during travel. Within the last **200 mm**, only the heading tolerance tightens to **1 degree**; it stays tight for the rest of the run, avoiding threshold chatter if sensor offsets change the remaining distance. XY and yaw remain concurrent. Sensor-based global XY correction is still committed only during the stopped final settle.
+During transit, heading correction starts above **12 degrees** of error and releases near **6 degrees**. The yaw cap is **120 deg/s throughout Navigation**. Shared heading gains remain **HEADING_KP=1.0**, **HEADING_KI=0.02**; measured-rate damping is reduced to **0.35**. Abrupt low-rate jumps were mainly caused by the former **40 deg/s minimum**, which bypassed the yaw acceleration ramp. Navigation now has no minimum yaw-rate floor, so low corrections follow the ramp; the separate 20% motor duty floor still applies while a wheel is moving. Teleop retains 90 deg/s, and line alignment uses the shared heading gains/damping without Navigation's speed cap. On the final leg the target is the actual goal heading, so a large requested turn starts during travel. Within the last **200 mm**, only the heading tolerance tightens to **1 degree**; it stays tight for the rest of the run, avoiding threshold chatter if sensor offsets change the remaining distance. XY and yaw remain concurrent. Sensor-based global XY correction is still committed only during the stopped final settle.
 
 Translation retains the **350 mm/s cap**, **300 mm/s^2 acceleration** and **0.18 s brake response**. Near the final pose, measured encoder velocity predicts where coasting after neutral will end. The controller now sends neutral before requiring a stationary measurement; the old order could keep motors above the 20% floor while waiting for an unattainable powered speed below 8 mm/s.
 
@@ -266,9 +266,9 @@ Physical verification and recovery:
 5. If raw yaw still drifts significantly, perform the VMX factory calibration described by Studica: while Disabled, hold CAL for at least 10 seconds, release it, confirm the CAL LED briefly flashes, and press RESET. Keep the board level and completely still through calibration and the initial yaw-offset phase. Reconnect/reinitialize the arena pose afterward. Do not treat pose initialization or ZeroYaw as gyro-bias calibration.
 
 Primary references: [Studica VMX orientation, calibration and navXUI](https://docs.wsr.studica.com/en/latest/docs/VMX/navx.html), [VMX-pi yaw drift](https://pdocs.kauailabs.com/vmx-pi/guidance/yaw-drift/), and [navX AHRS API](https://www.kauailabs.com/public_files/navx-mxp/apidocs/java/com/kauailabs/navx/frc/AHRS.html). The VMX documentation is used for this board's calibration timing rather than Generation 2 navX2 specifications.
-### Stationary heading stabilization and minimum rotation (P8-r40)
+### Heading correction and stationary stabilization (P8-r40)
 
-All tuning remains in RobotConfig.h: `navigation_config::MIN_YAW_RATE_DPS=40` and `yaw_stability_config` for zero-motion confirmation. These changes apply to Autonomous; Teleop controls and its pose algorithm are unchanged.
+All tuning remains in RobotConfig.h: `navigation_config::MIN_YAW_RATE_DPS=0`, `heading_control_config::HOLD_YAW_RATE_DAMPING=0.35` and `yaw_stability_config` for zero-motion confirmation. The yaw-rate changes affect Autonomous and line alignment; Teleop stick control and its pose algorithm are unchanged.
 
 Autonomous odometry does not integrate a rate into its yaw. It reads the processed navX yaw. The remaining small change can already be present in that processed value. The new StationaryYawCorrection uses a zero-angular-motion observation to subtract incremental apparent yaw changes only after all three raw encoder counts have stayed unchanged, all three actual PWM outputs are exactly zero, world linear acceleration is below 0.02 g, and raw yaw is slowly varying for one second. The average raw change is limited to 0.5 deg/s, with 0.05 degree noise allowance and a 0.10 degree maximum single-frame jump. A window is used so ordinary yaw quantization does not restart confirmation every packet.
 
@@ -276,7 +276,7 @@ Any motor output, encoder movement, acceleration, large yaw step, invalid sample
 
 This is an explicit stationary-heading observation, not proof that the IMU has been calibrated. It assumes the robot is resting on the court with working encoders. If lifted/carried or the encoders are disconnected, a very slow physical rotation may be indistinguishable from drift; disable stabilization for those conditions. Real manual rolling rotation is detected through the wheel counts, subject to encoder resolution. Drift during active motion still requires proper sensor calibration or an independent heading reference.
 
-The controlled angle is raw yaw minus stationary correction plus arena reference. The compact Navigation tab displays that controlled heading, without extra diagnostic tiles or a task gate. No simulations are executed; physical smoothness and the 40 deg/s breakaway setting require evaluation on the installed robot.
+The controlled angle is raw yaw minus stationary correction plus arena reference. The compact Navigation tab displays that controlled heading, without extra diagnostic tiles or a task gate. No simulations are executed; physical smoothness with ramped low yaw commands and the 20% motor-duty floor still requires evaluation on the installed robot.
 ## Lift height, warm-up and servos
 
 | Component | Physical connection | Software/control |
