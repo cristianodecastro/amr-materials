@@ -179,10 +179,6 @@ void GoalNavigationRoutine::AdvanceRoute(const NavigationInput& in) {
     legStart_={p.x_MM,p.y_MM}; ++leg_; ResetIntegrals();
   }
 }
-ArenaPoint GoalNavigationRoutine::TranslationPI(double dx,double dy,double cap,double minimum,double dt) {
-  // Integrate the real elapsed interval even when actuator speed is saturated.
-  return navigation_detail::LimitSpeed({xyIntegral_[0].Request(dx,dt),xyIntegral_[1].Request(dy,dt)},cap,minimum);
-}
 void GoalNavigationRoutine::DriveRoute(const NavigationInput& in,double previousYaw) {
   const auto& m=in.motion;
   AdvanceRoute(in);
@@ -226,11 +222,8 @@ void GoalNavigationRoutine::DriveRoute(const NavigationInput& in,double previous
     xyIntegral_[0].Reset(); xyIntegral_[1].Reset(); worldVX_=worldVY_=0;
   } else {
     const double cap=intermediate?navigation_config::SPEED_MMPS:navigation_detail::FinalSpeedLimit(distance);
-    const auto wanted=TranslationPI(dx,dy,cap,
-        intermediate?navigation_config::MIN_PASS_SPEED_MMPS:0,m.dt);
-    const bool slowing=!intermediate && std::hypot(wanted.x,wanted.y)<std::hypot(worldVX_,worldVY_);
-    const double acceleration=slowing?navigation_config::FINAL_DECEL_MMPS2:navigation_config::ACCEL_MMPS2;
-    const auto ramped=navigation_detail::RampVelocity({worldVX_,worldVY_},wanted,acceleration*rampDt);
+    const auto ramped=navigation_detail::PositionVelocityRequest(xyIntegral_,{dx,dy},{worldVX_,worldVY_},cap,
+        intermediate?navigation_config::MIN_PASS_SPEED_MMPS:0,rampDt,!intermediate);
     worldVX_=ramped.x; worldVY_=ramped.y;
   }
   const double angle=robot_geometry::ArenaAngle(m.pose.headingRad),co=std::cos(angle),si=std::sin(angle);
@@ -540,6 +533,9 @@ void GoalNavigationRoutine::LimitClearance(const NavigationInput& in) {
     heading_.ResetIntegral();
   }
   forward_=co*vx+si*vy; left_=-si*vx+co*vy;
+  // Do not retain accumulated push along an axis suppressed by wall clearance.
+  if (std::fabs(vx-worldVX_)>1e-9) xyIntegral_[0].Reset();
+  if (std::fabs(vy-worldVY_)>1e-9) xyIntegral_[1].Reset();
   worldVX_=vx; worldVY_=vy;
 }
 bool GoalNavigationRoutine::StationaryForReference(const NavigationInput& in) {

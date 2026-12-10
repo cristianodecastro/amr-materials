@@ -340,12 +340,6 @@ inline constexpr int LiftPositionTitanPercent(double output,bool upper,bool lowe
 // One electrical boundary for Teleop and Autonomous: preserve true zero,
 // enforce the minimum running duty, then apply wiring polarity. The cap wins:
 // if it cannot supply the minimum, stop instead of sending an unusable duty.
-inline constexpr double DriveMinimumOutput(bool autonomous,double forward,double left,double yaw,bool tapeTask=false) {
-  if (autonomous && tapeTask) return position_driver_config::SCAN_MIN_RUNNING_OUTPUT;
-  const bool rotationOnly=std::fabs(forward)<=wheel_drive_config::COMMAND_STOP_MMPS &&
-      std::fabs(left)<=wheel_drive_config::COMMAND_STOP_MMPS && std::fabs(yaw)>wheel_drive_config::COMMAND_STOP_RADPS;
-  return autonomous && rotationOnly?wheel_drive_config::AUTO_ROTATION_MIN_RUNNING_OUTPUT:wheel_drive_config::MIN_RUNNING_OUTPUT;
-}
 inline constexpr int WheelTitanPercent(int wheel,double output,double cap,double runningFloor=wheel_drive_config::MIN_RUNNING_OUTPUT) {
   if (wheel<0 || wheel>=localization_config::WHEEL_COUNT) return 0;
   if (!std::isfinite(output) || output==0 || !std::isfinite(cap) || cap<=0 || cap>1) return 0;
@@ -362,7 +356,7 @@ inline double TitanSetArgument(int percent) {
   return percent<0?-magnitude:magnitude;
 }
 // Autonomous low-speed vectors must keep their wheel ratios where possible:
-// e.g. at a 20% floor lateral travel needs 20/40/20 to preserve its ratios. Bound
+// e.g. at a 12% floor lateral travel needs 12/24/12 to preserve its ratios. Bound
 // the common increase to VECTOR_PEAK_FLOOR_MULTIPLIER * floor so a tiny wheel cannot boost a
 // larger command all the way to the electrical cap. Teleop does not call this.
 static_assert(wheel_drive_config::AUTO_NEUTRAL_WHEEL_RATIO>=0 && wheel_drive_config::AUTO_NEUTRAL_WHEEL_RATIO<0.5,
@@ -574,7 +568,7 @@ inline constexpr double OutputDenominator(const double (&wheelSpeed)[3],
 namespace motor_output {
 // Tape translation is bounded in duty space, before final integer-percent IO.
 // Fit yaw into the available wheel headroom instead of boosting the whole
-// translation vector to rescue one wheel below the tape-only running floor.
+// translation vector to rescue one wheel below the shared running floor.
 struct TapeDriveRequest {
   bool valid=false;
   double leftMMps=0,yawRadps=0;
@@ -583,7 +577,7 @@ inline constexpr TapeDriveRequest TapeTranslation(double direction,double scale,
     double cap=localization_config::TELEOP_MAX_MOTOR_OUTPUT) {
   if (!std::isfinite(direction) || !std::isfinite(scale) || !std::isfinite(requestedYaw) ||
       !std::isfinite(cap) || cap<=0 || cap>1 || direction==0) return {};
-  const double floor=position_driver_config::SCAN_MIN_RUNNING_OUTPUT;
+  const double floor=wheel_drive_config::MIN_RUNNING_OUTPUT;
   double smallest=1;
   for (int i=0;i<3;++i) {
     const double coefficient=std::fabs(drive_kinematics::WheelSpeedMMps(i,0,1,0));

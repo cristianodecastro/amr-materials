@@ -28,10 +28,12 @@ double HeadingMotionControl::Request(double error,double oldYaw,double measuredY
     if (std::fabs(oldYaw)>wheel_drive_config::COMMAND_STOP_RADPS) holdRecheck_=at::HOLD_RECHECK_S;
     return 0;
   }
-  const double correction=integral_.Update(error,dt,ki,navigation_config::HEADING_I_LIMIT_RADPS,base,limit);
-  const double request=std::max(-limit,std::min(limit,base+correction));
+  // Do not accumulate I behind an acceleration-limited yaw request.
   if (oldYaw*error<0) oldYaw=0;
   const double step=acceleration*dt;
+  const double available=std::min(limit,std::fabs(oldYaw)+step);
+  const double correction=integral_.Update(error,dt,ki,navigation_config::HEADING_I_LIMIT_RADPS,base,available);
+  const double request=std::max(-limit,std::min(limit,base+correction));
   const double ramped=oldYaw+std::max(-step,std::min(step,request-oldYaw));
   // Apply only after the zero/coasting checks above. Navigation's breakaway
   // floor bypasses the ineffective bottom of the ramp, not its braking logic.
@@ -124,7 +126,7 @@ void TapeSearchController::Update(const MotionInput& m,const LineReading& line,b
       navigation_config::HEADING_KP,robot_geometry::Radians(position_driver_config::SCAN_MAX_YAW_RATE_DPS),0,
       navigation_config::HEADING_KI,robot_geometry::Radians(position_driver_config::SCAN_YAW_ACCEL_DPS2));
   if (!onTape) {
-    // Begin/reverse/recover at the tape-only minimum. Partial Cobra detection ramps
+    // Begin/reverse/recover at the shared minimum. Partial Cobra detection ramps
     // back toward minimum; white floor permits only the small configured rise.
     if (oldLeft==0 || oldLeft*seekDirection_<0) translationRamp_=0;
     else translationRamp_=std::max(0.0,std::min(1.0,translationRamp_+
@@ -132,6 +134,7 @@ void TapeSearchController::Update(const MotionInput& m,const LineReading& line,b
     const auto request=motor_output::TapeTranslation(seekDirection_,
         1+position_driver_config::SCAN_TRANSLATION_HEADROOM*translationRamp_,yaw_);
     if (!request.valid) { Fail("Tape: PWM floor and cap incompatible - stopped"); return; }
+    if (std::fabs(request.yawRadps-yaw_)>1e-9) heading_.ResetIntegral();
     left_=request.leftMMps; yaw_=request.yawRadps;
     // Save the actually applicable yaw, so the next feedback check and ramp
     // cannot treat a clipped correction as a turn that was sent to the motors.

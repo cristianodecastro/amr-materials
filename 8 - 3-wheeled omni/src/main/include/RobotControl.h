@@ -38,8 +38,8 @@ class Hardware {
                                double maxOutput, double dt);
   void DriveAutonomousRobotRelative(double forward, double left, double yawRadps,
                                    double maxOutput, double dt);
-  // Tape controller bounds translation at its dedicated floor; yaw-only recovery
-  // uses that same exception through the final Titan output.
+  // Tape controller bounds translation at the shared floor; yaw-only recovery
+  // uses the normal mixer with that same floor through the final Titan output.
   void DriveTapeRobotRelative(double left,double yawRadps,double maxOutput,double dt);
   double GetWheelMeasuredMMps(int i) const { return wheelDrive_.MeasuredMMps(i); }
   bool HasDriveFault() const { return wheelDrive_.HasFault(); }

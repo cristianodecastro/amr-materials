@@ -176,11 +176,11 @@ void Hardware::DriveWithContext(double forward,double left,double yawRadps,
   if (teleop) controller.Update(desired,counts,dt,maxOutput);
   else controller.UpdateAutonomous(desired,counts,dt,maxOutput);
   double output[3]; for (int i=0;i<3;++i) output[i]=controller.Output(i);
-  const double runningFloor=motor_output::DriveMinimumOutput(!teleop,forward,left,yawRadps,tapeTask);
+  const double runningFloor=wheel_drive_config::MIN_RUNNING_OUTPUT;
   const bool tapeTranslation=tapeTask && std::fabs(left)>=wheel_drive_config::COMMAND_STOP_MMPS;
   // TapeTranslation has already fitted yaw around a bounded lateral command.
   // Common floor boosting here would defeat its narrow translation ramp.
-  // Encoder monitoring, final polarity, tape floor, cap and mode gates still apply.
+  // Encoder monitoring, final polarity, global floor, cap and mode gates still apply.
   if (!teleop && !tapeTranslation) motor_output::PrepareAutonomousVector(output,maxOutput,runningFloor);
   for (int i=0;i<3;++i) SetWheelPwm(i,output[i],maxOutput,runningFloor);
 }

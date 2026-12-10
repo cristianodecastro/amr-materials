@@ -166,18 +166,25 @@ struct PoseInitialization {
   RobotPose areaPose={0,0,0}; // approximate region, for choosing wall-facing rays only
   bool seedPosition=false; // explicit known placement, never an arrival reference
 };
-// Autonomous position I only: no clamp, saturation freeze or reversal reset.
-// Task/leg changes, stopping and invalid control intervals reset this state.
+// Autonomous position I: no magnitude clamp. The vector controller decides
+// whether integration is achievable; target crossing/arrival clear stored push.
 class UnclampedPositionIntegral {
  public:
-  constexpr void Reset() { errorSeconds_=0; }
-  constexpr double Request(double error,double dt) {
-    errorSeconds_+=error*dt;
+  constexpr void Reset() { errorSeconds_=previousError_=0; haveError_=false; }
+  constexpr double Request(double error,double dt,bool integrate=true) {
+    if (!std::isfinite(error) || !std::isfinite(dt) || dt<=0 ||
+        dt>localization_config::AUTO_MAX_SAMPLE_GAP_S) { Reset(); return 0; }
+    if (navigation_config::POSITION_KI==0 || std::fabs(error)<=navigation_config::POSITION_TOLERANCE_MM ||
+        (haveError_ && error*previousError_<0)) errorSeconds_=0;
+    previousError_=error; haveError_=true;
+    if (integrate && navigation_config::POSITION_KI>0 &&
+        std::fabs(error)>navigation_config::POSITION_TOLERANCE_MM) errorSeconds_+=error*dt;
     return navigation_config::POSITION_KP*error+navigation_config::POSITION_KI*errorSeconds_;
   }
   constexpr double ErrorSeconds() const { return errorSeconds_; }
  private:
-  double errorSeconds_=0;
+  double errorSeconds_=0,previousError_=0;
+  bool haveError_=false;
 };
 namespace navigation_detail {
 constexpr ArenaPoint LimitSpeed(ArenaPoint request,double maximum,double minimum=0) {
@@ -190,6 +197,28 @@ constexpr ArenaPoint RampVelocity(ArenaPoint previous,ArenaPoint requested,doubl
   const double dx=requested.x-previous.x,dy=requested.y-previous.y,change=std::hypot(dx,dy);
   const double fraction=change>0?std::min(1.0,std::max(0.0,maximumChange)/change):1;
   return {previous.x+fraction*dx,previous.y+fraction*dy};
+}
+// The same cap/ramp is used both to assess integration and to apply the result.
+constexpr ArenaPoint PositionRamp(ArenaPoint request,ArenaPoint previous,double cap,double minimum,double dt,bool finalGoal) {
+  const auto bounded=LimitSpeed(request,cap,minimum);
+  const bool slowing=finalGoal && std::hypot(bounded.x,bounded.y)<std::hypot(previous.x,previous.y);
+  const double acceleration=slowing?navigation_config::FINAL_DECEL_MMPS2:navigation_config::ACCEL_MMPS2;
+  return RampVelocity(previous,bounded,acceleration*dt);
+}
+constexpr ArenaPoint PositionVelocityRequest(UnclampedPositionIntegral (&integrals)[2],ArenaPoint error,
+    ArenaPoint previous,double cap,double minimum,double dt,bool finalGoal) {
+  // Apply reversal/tolerance resets even when this sample cannot integrate.
+  const ArenaPoint base={integrals[0].Request(error.x,dt,false),integrals[1].Request(error.y,dt,false)};
+  auto nextX=integrals[0],nextY=integrals[1];
+  ArenaPoint request={nextX.Request(error.x,dt),nextY.Request(error.y,dt)};
+  const auto achievable=PositionRamp(request,previous,cap,minimum,dt,finalGoal);
+  // Reject only I growth pushing farther beyond the actual cap/ramp. Changes
+  // that release stored output remain allowed; no arbitrary I magnitude cap.
+  if ((request.x-achievable.x)*(request.x-base.x)>1e-9) request.x=base.x;
+  else integrals[0]=nextX;
+  if ((request.y-achievable.y)*(request.y-base.y)>1e-9) request.y=base.y;
+  else integrals[1]=nextY;
+  return PositionRamp(request,previous,cap,minimum,dt,finalGoal);
 }
 constexpr double FinalSpeedLimit(double distance) {
   const double fraction=std::max(0.0,std::min(1.0,
@@ -254,7 +283,6 @@ class GoalNavigationRoutine {
   void ResetIntegrals() { xyIntegral_[0].Reset(); xyIntegral_[1].Reset(); heading_.ResetIntegral(); }
   void BeginHeadingCheck();
   void DriveRoute(const NavigationInput& in,double previousYaw);
-  ArenaPoint TranslationPI(double dx,double dy,double cap,double minimum,double dt);
   void AdvanceRoute(const NavigationInput& in);
   void CorrectFromWalls(NavigationInput& in,bool assist=true);
   void ClearRangeWindow();

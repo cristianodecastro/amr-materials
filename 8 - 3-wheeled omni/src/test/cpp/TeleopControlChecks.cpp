@@ -401,13 +401,41 @@ constexpr bool PositionIntegralIsUnclamped() {
     if (std::hypot(bounded.x,bounded.y)>navigation_config::SPEED_MMPS+1e-9) return false;
   }
   if (accumulated.ErrorSeconds()<9999) return false;
-  const double previous=accumulated.ErrorSeconds();
-  accumulated.Request(-1,0.1);
-  if (std::fabs(accumulated.ErrorSeconds()-(previous-0.1))>1e-9) return false;
+  accumulated.Request(-100,0.1);
+  if (!Near(accumulated.ErrorSeconds(),-10)) return false; // crossing clears old push
+  accumulated.Request(5,0.1);
+  if (accumulated.ErrorSeconds()!=0) return false; // inside tolerance: P only
+  accumulated.Request(100,0.1,false);
+  if (accumulated.ErrorSeconds()!=0) return false; // caller can freeze growth
+  accumulated.Request(100,0.1);
+  if (!Near(accumulated.ErrorSeconds(),10)) return false;
+  accumulated.Request(100,0);
+  if (accumulated.ErrorSeconds()!=0) return false;
   accumulated.Reset();
   return accumulated.ErrorSeconds()==0;
 }
-static_assert(PositionIntegralIsUnclamped(),"XY I accumulates elapsed error through output saturation and unwinds naturally on reversal; only output speed is capped");
+static_assert(PositionIntegralIsUnclamped(),"XY I has no magnitude clamp, but crossing/tolerance/invalid samples reset it and the vector controller can pause integration");
+
+constexpr bool PositionIntegralRespectsSpeedAndRamp() {
+  UnclampedPositionIntegral state[2];
+  const auto capped=navigation_detail::PositionVelocityRequest(state,{1000,1000},{0,0},350,0,0.02,true);
+  if (state[0].ErrorSeconds()!=0 || state[1].ErrorSeconds()!=0 ||
+      std::hypot(capped.x,capped.y)>navigation_config::ACCEL_MMPS2*0.02+1e-9) return false;
+  const auto accelerating=navigation_detail::PositionVelocityRequest(state,{100,0},{0,0},350,0,0.02,true);
+  if (state[0].ErrorSeconds()!=0 || accelerating.x>navigation_config::ACCEL_MMPS2*0.02+1e-9) return false;
+  // Fixed controller inputs, not a trajectory/robot dynamics simulation.
+  const double proportional=navigation_config::POSITION_KP*100;
+  const auto achievable=navigation_detail::PositionVelocityRequest(state,{100,0},{proportional,0},350,0,0.02,true);
+  if (!Near(state[0].ErrorSeconds(),2) || achievable.x<=proportional) return false;
+  navigation_detail::PositionVelocityRequest(state,{100,0},achievable,30,0,0.02,true);
+  if (!Near(state[0].ErrorSeconds(),2)) return false; // shrinking final cap cannot wind up
+  navigation_detail::PositionVelocityRequest(state,{-100,0},achievable,30,0,0.02,true);
+  if (state[0].ErrorSeconds()!=0) return false; // overshoot clears old-side I
+  state[0].Request(100,0.1);
+  navigation_detail::PositionVelocityRequest(state,{5,0},{0,0},30,0,0.02,true);
+  return state[0].ErrorSeconds()==0 && state[1].ErrorSeconds()==0;
+}
+static_assert(PositionIntegralRespectsSpeedAndRamp(),"XY I grows only when the cap/ramp can apply it and never carries old push across target/tolerance");
 
 constexpr bool VelocityRampBoundsChangesAndReversals() {
   const auto target=navigation_detail::LimitSpeed({300,400},navigation_config::SPEED_MMPS);
@@ -490,8 +518,7 @@ constexpr bool AutoRampStartsIntendedWheelsTogether() {
   if (!(automatic.Output(0)<0 && automatic.Output(1)>0 && automatic.Output(2)<0)) return false;
   if (manual.Output(0)!=0 || manual.Output(2)!=0) return false;
   double output[3]={automatic.Output(0),automatic.Output(1),automatic.Output(2)};
-  const double floor=motor_output::DriveMinimumOutput(true,0,-0.6,0);
-  if (floor!=wheel_drive_config::MIN_RUNNING_OUTPUT) return false;
+  const double floor=wheel_drive_config::MIN_RUNNING_OUTPUT;
   motor_output::PrepareAutonomousVector(output,0.5,floor);
   return std::fabs(std::fabs(output[1])-2*std::fabs(output[0]))<1e-9 &&
       std::fabs(output[0])>=floor-1e-9 && std::fabs(output[2])>=floor-1e-9;
@@ -500,15 +527,8 @@ static_assert(AutoRampStartsIntendedWheelsTogether(),"Small Auto ramps retain la
 
 constexpr bool TapeDutyRampKeepsTranslationBounded() {
   const double cap=localization_config::TELEOP_MAX_MOTOR_OUTPUT;
-  const double floor=position_driver_config::SCAN_MIN_RUNNING_OUTPUT;
-  if (!Near(floor,0.12) || floor>=wheel_drive_config::MIN_RUNNING_OUTPUT ||
-      !Near(motor_output::DriveMinimumOutput(true,0,1,0,true),floor) ||
-      !Near(motor_output::DriveMinimumOutput(true,0,0,1,true),floor)) return false;
-  // Only the explicit autonomous tape context can lower the final IO floor.
-  if (motor_output::DriveMinimumOutput(false,0,1,0,true)!=wheel_drive_config::MIN_RUNNING_OUTPUT ||
-      motor_output::DriveMinimumOutput(false,0,0,1,true)!=wheel_drive_config::MIN_RUNNING_OUTPUT ||
-      motor_output::DriveMinimumOutput(true,0,1,0)!=wheel_drive_config::MIN_RUNNING_OUTPUT ||
-      motor_output::DriveMinimumOutput(true,0,0,1)!=wheel_drive_config::AUTO_ROTATION_MIN_RUNNING_OUTPUT) return false;
+  const double floor=wheel_drive_config::MIN_RUNNING_OUTPUT;
+  if (!Near(floor,0.12)) return false;
   for (double direction:{-1.0,1.0}) {
     const auto minimum=motor_output::TapeTranslation(direction,1,0);
     const auto maximum=motor_output::TapeTranslation(direction,1+position_driver_config::SCAN_TRANSLATION_HEADROOM,0);
@@ -548,7 +568,7 @@ constexpr bool TapeDutyRampKeepsTranslationBounded() {
       !motor_output::TapeTranslation(-1,1,0,2*floor-0.01).valid &&
       !motor_output::TapeTranslation(-1,1,std::numeric_limits<double>::quiet_NaN()).valid;
 }
-static_assert(TapeDutyRampKeepsTranslationBounded(),"Tape alone uses a 12% floor through final Titan IO; yaw cannot boost translation and other contexts retain their floors");
+static_assert(TapeDutyRampKeepsTranslationBounded(),"Tape uses the shared 12% floor through final Titan IO; yaw cannot boost translation");
 
 constexpr bool TapeCenterAndRetreatGeometry() {
   const double white[4]={cobra_config::COBRA_FLOOR_V[0],cobra_config::COBRA_FLOOR_V[1],
@@ -643,25 +663,21 @@ constexpr bool AutonomousNeutralWheelDoesNotCauseSteering() {
 static_assert(AutonomousNeutralWheelDoesNotCauseSteering(),
               "Near-neutral Auto wheels stay off; forward, lateral and yaw retain the configured minimum and ratios");
 
-constexpr bool RotationFloorIsScopedAndAppliedTwice() {
-  const double turnFloor=wheel_drive_config::AUTO_ROTATION_MIN_RUNNING_OUTPUT;
-  const double driveFloor=wheel_drive_config::MIN_RUNNING_OUTPUT;
-  if (motor_output::DriveMinimumOutput(true,0,0,0.1)!=turnFloor ||
-      motor_output::DriveMinimumOutput(false,0,0,0.1)!=driveFloor ||
-      motor_output::DriveMinimumOutput(true,30,0,0.1)!=driveFloor ||
-      motor_output::DriveMinimumOutput(true,0,30,0.1)!=driveFloor) return false;
+constexpr bool GlobalFloorReachesFinalOutput() {
+  const double turnFloor=wheel_drive_config::MIN_RUNNING_OUTPUT;
   double yaw[3]={0.001,0.001,0.001};
   motor_output::PrepareAutonomousVector(yaw,0.9,turnFloor);
   const int expected=static_cast<int>(std::ceil(turnFloor*100-1e-9));
   for (int wheel=0;wheel<3;++wheel) {
     if (std::fabs(yaw[wheel]-turnFloor)>1e-9 ||
-        std::abs(motor_output::WheelTitanPercent(wheel,yaw[wheel],0.9,turnFloor))!=expected ||
+        std::abs(motor_output::WheelTitanPercent(wheel,yaw[wheel],0.9))!=expected ||
+        std::abs(motor_output::WheelTitanPercent(wheel,0.001,0.9))!=expected ||
         motor_output::WheelTitanPercent(wheel,0,0.9,turnFloor)!=0 ||
         motor_output::WheelTitanPercent(wheel,0.1,turnFloor-0.01,turnFloor)!=0) return false;
   }
   return true;
 }
-static_assert(RotationFloorIsScopedAndAppliedTwice(),"Only Auto rotation-only gets the gentler floor, at vector scaling and the final electrical boundary; neutral/caps still win");
+static_assert(GlobalFloorReachesFinalOutput(),"The 12% global floor reaches vector scaling and final Titan IO with no higher rotation/manual floor; neutral/caps still win");
 
 // Mounts use body +X forward/+Y left, not the drawing's +Y forward/+X right.
 constexpr bool RearAndSideSensorGeometry() {

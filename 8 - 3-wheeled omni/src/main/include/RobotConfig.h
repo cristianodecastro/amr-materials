@@ -64,10 +64,7 @@ constexpr double TapeSeekDirection(const Waypoint& position) {
       return task.initialLeftDirection;
   return 0; // no tape task at delivery/clearance positions
 }
-// Tape-only electrical floor: 60% of the previous 20% minimum. Navigation
-// and Teleop retain their own floors; this also applies to tape yaw-only recovery.
-static constexpr double SCAN_MIN_RUNNING_OUTPUT=0.12;
-// Relative translation increase above the tape floor: 0.10 means
+// Relative translation increase above the shared drive floor: 0.10 means
 // 12 -> 13.2% on the smaller wheels, 24 -> 26.4% on the larger lateral wheel.
 static constexpr double SCAN_TRANSLATION_HEADROOM=0.10;
 // Seconds from minimum to the upper cap; larger values soften acceleration.
@@ -87,8 +84,7 @@ static constexpr double CENTER_DETECT_MIN_V=4.50;
 static constexpr double CENTER_SETTLE_S=0.30;
 static_assert(CENTER_DETECT_MIN_V>0 && CENTER_DETECT_MIN_V<=5 &&
     CENTER_SETTLE_S>0,"Tape voltage thresholds and verification time must be valid");
-static_assert(SCAN_MIN_RUNNING_OUTPUT>0 && SCAN_MIN_RUNNING_OUTPUT<=1 &&
-    SCAN_TRANSLATION_HEADROOM>=0 && SCAN_TRANSLATION_HEADROOM<=1 &&
+static_assert(SCAN_TRANSLATION_HEADROOM>=0 && SCAN_TRANSLATION_HEADROOM<=1 &&
     SCAN_TRANSLATION_RAMP_S>0 && SCAN_BALANCE_DEADBAND>=0 && SCAN_BALANCE_DEADBAND<1 &&
     SCAN_MAX_YAW_RATE_DPS>0 && SCAN_YAW_ACCEL_DPS2>0 &&
     SCAN_MAX_TRAVEL_MM>0 && SCAN_TIMEOUT_S>0,
@@ -107,7 +103,7 @@ static constexpr double BACKWARD_AFTER_TAPE_MM=150;
 // sections below; a gain cannot override those limits or the drive PWM floor.
 // KI multiplies accumulated error * control-interval seconds. Increasing it addresses
 // persistent error more strongly, but too much can cause overshoot. XY I has
-// no cap or saturation freeze; heading/lift retain their bounded I policies.
+// no magnitude cap; integration pauses behind speed/acceleration limits.
 // XY I resets on stop, task/leg changes, tolerance or invalid control data.
 // Integral terms affect motor requests, never the gyro angle.
 // ============================================================================
@@ -118,7 +114,8 @@ namespace navigation_config {
 static constexpr double POSITION_KP=1.5;
 // XY error accumulation (1/s^2); raise for persistent error, at risk of overshoot.
 static constexpr double POSITION_KI=0.02;
-// XY integral is intentionally unlimited, including while speed is capped.
+// XY integral has no magnitude clamp. It pauses while speed/ramp limited and
+// resets on target crossing, within position tolerance, and between motion phases.
 
 // Angle-error gain (1/s); lower for gentler turning, higher for stronger turning.
 static constexpr double HEADING_KP=0.5;
@@ -325,18 +322,10 @@ static constexpr double MIN_DEG=0,MAX_DEG=300;
 
 namespace wheel_drive_config {
 // Encoders monitor motion only. They never trim/boost/hold an individual wheel.
-// Installed drivetrain cannot reliably move below this electrical duty.
-// Navigation XY/mixed motion and all Teleop commands; tape has its own exception.
-// Zero still means stop.
-static constexpr double MIN_RUNNING_OUTPUT=0.20;
-static_assert(position_driver_config::SCAN_MIN_RUNNING_OUTPUT<=MIN_RUNNING_OUTPUT,
-    "Tape-only floor must not exceed the normal motion floor");
-// Auto rotation-only correction uses a gentler electrical breakaway minimum.
-// This is applied at BOTH vector scaling and final Titan output; reducing
-// MIN_YAW_RATE_DPS alone cannot bypass the electrical floor.
-static constexpr double AUTO_ROTATION_MIN_RUNNING_OUTPUT=0.15;
-static_assert(AUTO_ROTATION_MIN_RUNNING_OUTPUT>0 && AUTO_ROTATION_MIN_RUNNING_OUTPUT<=MIN_RUNNING_OUTPUT,
-    "Autonomous rotation floor must be positive and no larger than the XY floor");
+// Global drive PWM floor: navigation XY/yaw, tape and Teleop all use this value.
+// Controllers may ramp down to it; exact zero stays off. Lift tuning is separate.
+static constexpr double MIN_RUNNING_OUTPUT=0.12;
+static_assert(MIN_RUNNING_OUTPUT>0 && MIN_RUNNING_OUTPUT<=1,"Drive PWM floor must be in (0,1]");
 static constexpr double VECTOR_PEAK_FLOOR_MULTIPLIER=2;
 // Autonomous only: do not turn near-neutral cancellation into the running PWM.
 static constexpr double AUTO_NEUTRAL_WHEEL_RATIO=0.10; // fraction of largest wheel request
