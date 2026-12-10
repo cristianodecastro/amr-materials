@@ -124,7 +124,7 @@ void TapeSearchController::Update(const MotionInput& m,const LineReading& line,b
       navigation_config::HEADING_KP,robot_geometry::Radians(position_driver_config::SCAN_MAX_YAW_RATE_DPS),0,
       navigation_config::HEADING_KI,robot_geometry::Radians(position_driver_config::SCAN_YAW_ACCEL_DPS2));
   if (!onTape) {
-    // Begin/reverse/recover at the global minimum. Partial Cobra detection ramps
+    // Begin/reverse/recover at the tape-only minimum. Partial Cobra detection ramps
     // back toward minimum; white floor permits only the small configured rise.
     if (oldLeft==0 || oldLeft*seekDirection_<0) translationRamp_=0;
     else translationRamp_=std::max(0.0,std::min(1.0,translationRamp_+

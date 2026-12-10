@@ -38,7 +38,8 @@ class Hardware {
                                double maxOutput, double dt);
   void DriveAutonomousRobotRelative(double forward, double left, double yawRadps,
                                    double maxOutput, double dt);
-  // Tape controller has already bounded the mixed vector at the global floor.
+  // Tape controller bounds translation at its dedicated floor; yaw-only recovery
+  // uses that same exception through the final Titan output.
   void DriveTapeRobotRelative(double left,double yawRadps,double maxOutput,double dt);
   double GetWheelMeasuredMMps(int i) const { return wheelDrive_.MeasuredMMps(i); }
   bool HasDriveFault() const { return wheelDrive_.HasFault(); }
@@ -79,7 +80,7 @@ class Hardware {
   bool AutonomousMotorMotionAllowed() const;
   bool DriveMotorMotionAllowed() const;
   void DriveWithContext(double forward,double left,double yawRadps,
-                        double maxOutput,double dt,WheelDriveContext context,bool tapeTranslation=false);
+                        double maxOutput,double dt,WheelDriveContext context,bool tapeTask=false);
   bool autonomousDriveEnabled_=false;
   std::unique_ptr<studica::Cobra> cobra_;
   WheelDriveController wheelDrive_;

@@ -26,10 +26,10 @@ static constexpr Waypoint TAPE_STORAGE_3=Mirrored(TAPE_STORAGE_1,"ST3 - Tape sto
 static constexpr Waypoint DELIVERY_SLOTS_RIGHT={"DLR - Delivery slots right",1700,500,90,true,2000,0,true};
 static constexpr Waypoint DELIVERY_SLOTS_LEFT=Mirrored(DELIVERY_SLOTS_RIGHT,"DLL - Delivery slots left");
 
-// Clearance turn poses are 50 mm below their previous Y=900 row.
+// Clearance turn poses are 100 mm below their previous Y=850 row.
 // Court test: heading can lag during cross-court travel; keep this policy until explicitly retuned.
 static constexpr double CLEARANCE_HEADING_TOLERANCE_DEG=10;
-static constexpr Waypoint LEFT_CLEARANCE={"Left clearance",270,850,-90,false,0,-1,false,CLEARANCE_HEADING_TOLERANCE_DEG};
+static constexpr Waypoint LEFT_CLEARANCE={"Left clearance",270,750,-90,false,0,-1,false,CLEARANCE_HEADING_TOLERANCE_DEG};
 static constexpr Waypoint RIGHT_CLEARANCE=Mirrored(LEFT_CLEARANCE,"Right clearance");
 // Stay outside the horizontal wall until at storage Y, then approach on one axis.
 static constexpr Waypoint LEFT_STORAGE_APPROACH={"Left storage approach",LEFT_CLEARANCE.xMM,TAPE_STORAGE_1.yMM,-90,false};
@@ -64,8 +64,11 @@ constexpr double TapeSeekDirection(const Waypoint& position) {
       return task.initialLeftDirection;
   return 0; // no tape task at delivery/clearance positions
 }
-// Relative translation increase above the global running floor: 0.10 means
-// 20 -> 22% on the smaller wheels, 40 -> 44% on the larger lateral wheel.
+// Tape-only electrical floor: 60% of the previous 20% minimum. Navigation
+// and Teleop retain their own floors; this also applies to tape yaw-only recovery.
+static constexpr double SCAN_MIN_RUNNING_OUTPUT=0.12;
+// Relative translation increase above the tape floor: 0.10 means
+// 12 -> 13.2% on the smaller wheels, 24 -> 26.4% on the larger lateral wheel.
 static constexpr double SCAN_TRANSLATION_HEADROOM=0.10;
 // Seconds from minimum to the upper cap; larger values soften acceleration.
 // Seeing partial tape returns the ramp toward minimum while seeking continuously.
@@ -84,7 +87,8 @@ static constexpr double CENTER_DETECT_MIN_V=4.50;
 static constexpr double CENTER_SETTLE_S=0.30;
 static_assert(CENTER_DETECT_MIN_V>0 && CENTER_DETECT_MIN_V<=5 &&
     CENTER_SETTLE_S>0,"Tape voltage thresholds and verification time must be valid");
-static_assert(SCAN_TRANSLATION_HEADROOM>=0 && SCAN_TRANSLATION_HEADROOM<=1 &&
+static_assert(SCAN_MIN_RUNNING_OUTPUT>0 && SCAN_MIN_RUNNING_OUTPUT<=1 &&
+    SCAN_TRANSLATION_HEADROOM>=0 && SCAN_TRANSLATION_HEADROOM<=1 &&
     SCAN_TRANSLATION_RAMP_S>0 && SCAN_BALANCE_DEADBAND>=0 && SCAN_BALANCE_DEADBAND<1 &&
     SCAN_MAX_YAW_RATE_DPS>0 && SCAN_YAW_ACCEL_DPS2>0 &&
     SCAN_MAX_TRAVEL_MM>0 && SCAN_TIMEOUT_S>0,
@@ -322,8 +326,11 @@ static constexpr double MIN_DEG=0,MAX_DEG=300;
 namespace wheel_drive_config {
 // Encoders monitor motion only. They never trim/boost/hold an individual wheel.
 // Installed drivetrain cannot reliably move below this electrical duty.
-// XY/mixed autonomous motion and all Teleop commands; zero still means stop.
+// Navigation XY/mixed motion and all Teleop commands; tape has its own exception.
+// Zero still means stop.
 static constexpr double MIN_RUNNING_OUTPUT=0.20;
+static_assert(position_driver_config::SCAN_MIN_RUNNING_OUTPUT<=MIN_RUNNING_OUTPUT,
+    "Tape-only floor must not exceed the normal motion floor");
 // Auto rotation-only correction uses a gentler electrical breakaway minimum.
 // This is applied at BOTH vector scaling and final Titan output; reducing
 // MIN_YAW_RATE_DPS alone cannot bypass the electrical floor.

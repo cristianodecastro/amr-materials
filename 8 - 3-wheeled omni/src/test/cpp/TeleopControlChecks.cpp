@@ -453,7 +453,7 @@ constexpr bool MirroredMotionRouteAndFourStops() {
   return next==4;
 }
 static_assert(MirroredMotionRouteAndFourStops(),"Route stops at ST1, DLR, DLL, ST3 in order; all other guides pass through and mirrored headings/walls are consistent");
-static_assert(position_driver_config::LEFT_CLEARANCE.yMM==850 && position_driver_config::RIGHT_CLEARANCE.yMM==850 &&
+static_assert(position_driver_config::LEFT_CLEARANCE.yMM==750 && position_driver_config::RIGHT_CLEARANCE.yMM==750 &&
     position_driver_config::LEFT_CLEARANCE.passHeadingToleranceDeg==10 &&
     position_driver_config::RIGHT_CLEARANCE.passHeadingToleranceDeg==10 &&
     position_driver_config::TAPE_STORAGE_1.alignRearWallHeading && position_driver_config::TAPE_STORAGE_3.alignRearWallHeading &&
@@ -500,7 +500,15 @@ static_assert(AutoRampStartsIntendedWheelsTogether(),"Small Auto ramps retain la
 
 constexpr bool TapeDutyRampKeepsTranslationBounded() {
   const double cap=localization_config::TELEOP_MAX_MOTOR_OUTPUT;
-  const double floor=wheel_drive_config::MIN_RUNNING_OUTPUT;
+  const double floor=position_driver_config::SCAN_MIN_RUNNING_OUTPUT;
+  if (!Near(floor,0.12) || floor>=wheel_drive_config::MIN_RUNNING_OUTPUT ||
+      !Near(motor_output::DriveMinimumOutput(true,0,1,0,true),floor) ||
+      !Near(motor_output::DriveMinimumOutput(true,0,0,1,true),floor)) return false;
+  // Only the explicit autonomous tape context can lower the final IO floor.
+  if (motor_output::DriveMinimumOutput(false,0,1,0,true)!=wheel_drive_config::MIN_RUNNING_OUTPUT ||
+      motor_output::DriveMinimumOutput(false,0,0,1,true)!=wheel_drive_config::MIN_RUNNING_OUTPUT ||
+      motor_output::DriveMinimumOutput(true,0,1,0)!=wheel_drive_config::MIN_RUNNING_OUTPUT ||
+      motor_output::DriveMinimumOutput(true,0,0,1)!=wheel_drive_config::AUTO_ROTATION_MIN_RUNNING_OUTPUT) return false;
   for (double direction:{-1.0,1.0}) {
     const auto minimum=motor_output::TapeTranslation(direction,1,0);
     const auto maximum=motor_output::TapeTranslation(direction,1+position_driver_config::SCAN_TRANSLATION_HEADROOM,0);
@@ -523,8 +531,9 @@ constexpr bool TapeDutyRampKeepsTranslationBounded() {
       for (int i=0;i<3;++i) {
         // Production tape path skips common-vector boosting after this mixer.
         if (!Near(wheels.Output(i),desired[i]/localization_config::MAX_WHEEL_SPEED_MMPS)) return false;
-        const double actual=Abs(motor_output::WheelTitanPercent(i,wheels.Output(i),cap))/100.0;
+        const double actual=Abs(motor_output::WheelTitanPercent(i,wheels.Output(i),cap,floor))/100.0;
         if (actual<floor-1e-9 || actual>cap+1e-9) return false;
+        if (yaw==0 && actual>2*floor*(1+position_driver_config::SCAN_TRANSLATION_HEADROOM)+0.01) return false;
       }
     }
     // No-yaw installed lateral geometry has a 1:2:1 pattern at both caps.
@@ -536,10 +545,10 @@ constexpr bool TapeDutyRampKeepsTranslationBounded() {
     if (!Near(limited.yawRadps,0)) return false;
   }
   return !motor_output::TapeTranslation(0,1,0).valid &&
-      !motor_output::TapeTranslation(-1,1,0,0.39).valid &&
+      !motor_output::TapeTranslation(-1,1,0,2*floor-0.01).valid &&
       !motor_output::TapeTranslation(-1,1,std::numeric_limits<double>::quiet_NaN()).valid;
 }
-static_assert(TapeDutyRampKeepsTranslationBounded(),"Tape ramp keeps the global floor, lateral ratios and speed cap while clipping yaw without translation boost");
+static_assert(TapeDutyRampKeepsTranslationBounded(),"Tape alone uses a 12% floor through final Titan IO; yaw cannot boost translation and other contexts retain their floors");
 
 constexpr bool TapeCenterAndRetreatGeometry() {
   const double white[4]={cobra_config::COBRA_FLOOR_V[0],cobra_config::COBRA_FLOOR_V[1],
@@ -675,12 +684,19 @@ static_assert(RearAndSideSensorGeometry(),"Rear-left/right retain FlexDIO 2-3/0-
 constexpr bool KnownCourtReferenceExamples() {
   const double halfPi=robot_geometry::PI/2;
   const RobotPose poses[]={{1000,900,-halfPi},{270,1750,-halfPi},{1700,1700,halfPi},
-      {300,400,0},{1700,400,halfPi},{500,1760,-halfPi}};
-  const double walls[][2]={{0,1200},{0,2000},{2000,2000},{0,0},{2000,0},{0,2000}};
+      {300,400,0},{1700,400,halfPi},{500,1760,-halfPi},
+      {position_driver_config::DELIVERY_SLOTS_RIGHT.xMM,position_driver_config::DELIVERY_SLOTS_RIGHT.yMM,
+          position_driver_config::DELIVERY_SLOTS_RIGHT.headingDeg*robot_geometry::PI/180},
+      {position_driver_config::DELIVERY_SLOTS_LEFT.xMM,position_driver_config::DELIVERY_SLOTS_LEFT.yMM,
+          position_driver_config::DELIVERY_SLOTS_LEFT.headingDeg*robot_geometry::PI/180}};
+  const double walls[][2]={{0,1200},{0,2000},{2000,2000},{0,0},{2000,0},{0,2000},
+      {position_driver_config::DELIVERY_SLOTS_RIGHT.wallXMM,position_driver_config::DELIVERY_SLOTS_RIGHT.wallYMM},
+      {position_driver_config::DELIVERY_SLOTS_LEFT.wallXMM,position_driver_config::DELIVERY_SLOTS_LEFT.wallYMM}};
   // left IR, rear-left sonar, right IR, rear-right sonar; face-to-wall mm.
   const double expected[][4]={{237,917,837,917},{187,187,1687,187},{1637,217,237,217},
-      {237,317,1637,317},{337,217,1537,217},{177,417,1697,417}};
-  for (int row=0;row<6;++row) {
+      {237,317,1637,317},{337,217,1537,217},{177,417,1697,417},
+      {437,217,1437,217},{1437,217,437,217}};
+  for (unsigned row=0;row<sizeof(poses)/sizeof(poses[0]);++row) {
     bool observable[2]={false,false};
     for (int sensor=0;sensor<4;++sensor) {
       const auto ray=navigation_detail::SensorRay(poses[row],sensor);
