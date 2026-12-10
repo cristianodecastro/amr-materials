@@ -53,6 +53,7 @@ void GoalNavigationRoutine::Fail(const std::string& message) { Stop(); ResetInte
 bool GoalNavigationRoutine::InitializePose(const PoseInitialization& settings) {
   if (IsRunning() && state_!=State::Reference && state_!=State::ReferenceReady) return false;
   Stop(); ResetIntegrals(); positionCorrection_={0,0}; referenced_=false; state_=State::Unreferenced;
+  refineRearHeading_=rearHeadingReliable_=false; rearHeadingRefinements_=0;
   headingCorrectionRad_=0; sonarHeadingStatus_="Waiting for a stopped wall reference";
   poseResetPending_=false; initialHeadingPending_=false;
   initialReferenceSince_=-1;
@@ -87,7 +88,7 @@ void GoalNavigationRoutine::ConfirmReference() {
   referenced_=true; state_=State::Ready; status_="Ready: "+initializationStatus_;
 }
 bool GoalNavigationRoutine::StartGoal(RobotPose goal,const NavigationInput& in,const std::vector<RobotPose>& intermediates,
-    double wallXMM,double wallYMM,bool requireSettledHeading) {
+    double wallXMM,double wallYMM,bool requireSettledHeading,const std::vector<double>& guideHeadingTolerancesRad,bool refineRearHeading) {
   if (IsRunning()) return false;
   if (!referenced_) { status_="Initialize pose first"; return false; }
   if (!HealthyMotion(in)) { status_="Cannot start: "+MotionIssue(in); return false; }
@@ -97,6 +98,12 @@ bool GoalNavigationRoutine::StartGoal(RobotPose goal,const NavigationInput& in,c
   }
   if (intermediates.size()>navigation_config::MAX_INTERMEDIATE_POINTS) {
     status_="Too many route guides"; return false;
+  }
+  if (!guideHeadingTolerancesRad.empty() && guideHeadingTolerancesRad.size()!=intermediates.size()) {
+    status_="Route heading tolerances must match guide positions"; return false;
+  }
+  for (double tolerance:guideHeadingTolerancesRad) if (!std::isfinite(tolerance) || tolerance<0 || tolerance>robot_geometry::PI) {
+    status_="Guide heading tolerance must be inside 0..180 degrees"; return false;
   }
   for (const auto& point:intermediates) {
     if (!robot_geometry::Finite(point) || point.x_MM<0 || point.y_MM<0 ||
@@ -110,11 +117,14 @@ bool GoalNavigationRoutine::StartGoal(RobotPose goal,const NavigationInput& in,c
   // that estimate and hands the next leg the explicitly committed global pose.
   const RobotPose start={in.motion.pose.x_MM+rangeOffset_[0],in.motion.pose.y_MM+rangeOffset_[1],in.motion.pose.headingRad};
   route.push_back(goal); route_=std::move(route); leg_=0; worldVX_=worldVY_=0;
+  guideHeadingTolerancesRad_.assign(route_.size(),0);
+  for (unsigned i=0;i<guideHeadingTolerancesRad.size();++i) guideHeadingTolerancesRad_[i]=guideHeadingTolerancesRad[i];
   legStart_={start.x_MM,start.y_MM}; carryHeading_=transitHeadingActive_=false;
   finalToleranceActive_=false;
   transitHeadingTarget_=in.motion.pose.headingRad;
   goal_=goal; goal_.headingRad=robot_geometry::Wrap(goal_.headingRad);
-  requireSettledHeading_=requireSettledHeading; alignmentOnly_=false;
+  requireSettledHeading_=requireSettledHeading || refineRearHeading; alignmentOnly_=false;
+  refineRearHeading_=refineRearHeading; rearHeadingReliable_=false; rearHeadingRefinements_=0;
   captureSince_=-1; stoppedPose_.Reset(); goalWall_[0]=wallXMM; goalWall_[1]=wallYMM;
   remaining_=0; auto previous=start;
   for (auto p:route_) { remaining_+=std::hypot(p.x_MM-previous.x_MM,p.y_MM-previous.y_MM); previous=p; }
@@ -140,6 +150,7 @@ bool GoalNavigationRoutine::StartHeadingAlignment(double headingRad,const Naviga
   goal_=in.motion.pose; goal_.headingRad=robot_geometry::Wrap(headingRad);
   goalWall_[0]=goalWall_[1]=-1; positionCorrection_={0,0};
   requireSettledHeading_=true; alignmentOnly_=true;
+  refineRearHeading_=rearHeadingReliable_=false; rearHeadingRefinements_=0;
   alignmentMaxYaw_=std::min(maxYaw,navigation_config::MAX_YAW_RATE_RADPS);
   alignmentYawAccel_=acceleration;
   BeginHeadingCheck(); return true;
@@ -158,8 +169,11 @@ void GoalNavigationRoutine::AdvanceRoute(const NavigationInput& in) {
         std::fabs((center.x-p.x_MM)*dy-(center.y-p.y_MM)*dx)/length<=radius;
     if (distance>radius && !crossed) break;
     const double headingError=std::fabs(robot_geometry::Wrap(p.headingRad-m.pose.headingRad));
+    const double required=guideHeadingTolerancesRad_[leg_];
+    if (required>0 && headingError>required) break;
     if (inPlace && headingError>navigation_config::INTERMEDIATE_HEADING_TOLERANCE_RAD) break;
-    if (!carryHeading_ && headingError>navigation_config::INTERMEDIATE_HEADING_TOLERANCE_RAD) {
+    if (required>0) carryHeading_=false;
+    else if (!carryHeading_ && headingError>navigation_config::INTERMEDIATE_HEADING_TOLERANCE_RAD) {
       carryHeading_=true; carriedHeading_=p.headingRad;
     }
     legStart_={p.x_MM,p.y_MM}; ++leg_; ResetIntegrals();
@@ -181,7 +195,8 @@ void GoalNavigationRoutine::DriveRoute(const NavigationInput& in,double previous
     remaining_+=std::hypot(route_[i].x_MM-route_[i-1].x_MM,route_[i].y_MM-route_[i-1].y_MM);
 
   // Heading remains independent, so XY and yaw can run together.
-  const double targetHeading=intermediate?(carryHeading_?carriedHeading_:target.headingRad):goal_.headingRad;
+  const double requiredHeading=guideHeadingTolerancesRad_[leg_];
+  const double targetHeading=intermediate?(requiredHeading>0?target.headingRad:(carryHeading_?carriedHeading_:target.headingRad)):goal_.headingRad;
   const double headingError=robot_geometry::Wrap(targetHeading-m.pose.headingRad);
   const bool inPlace=intermediate && std::hypot(target.x_MM-legStart_.x,target.y_MM-legStart_.y)<navigation_config::MIN_SEGMENT_MM;
   if (!intermediate && distance<=navigation_config::FINAL_APPROACH_DISTANCE_MM) finalToleranceActive_=true;
@@ -191,9 +206,10 @@ void GoalNavigationRoutine::DriveRoute(const NavigationInput& in,double previous
       KnownClearance({target.x_MM,target.y_MM,m.pose.headingRad})<robot_bounds_config::CLEARANCE_MM &&
       KnownClearance(target)>=robot_bounds_config::CLEARANCE_MM;
   const double release=inPlace?navigation_config::INTERMEDIATE_HEADING_TOLERANCE_RAD:
-      (finalToleranceActive_ || clearanceHeading?heading_control_config::HEADING_TOLERANCE_RAD:navigation_config::TRANSIT_HEADING_RELEASE_RAD);
+      (finalToleranceActive_ || clearanceHeading?heading_control_config::HEADING_TOLERANCE_RAD:
+      (requiredHeading>0?requiredHeading:navigation_config::TRANSIT_HEADING_RELEASE_RAD));
   const bool narrow=KnownClearance(m.pose)<robot_bounds_config::CLEARANCE_MM+navigation_config::INTERMEDIATE_POSITION_TOLERANCE_MM;
-  const double start=inPlace || finalToleranceActive_ || clearanceHeading?release:(narrow?
+  const double start=inPlace || finalToleranceActive_ || clearanceHeading || requiredHeading>0?release:(narrow?
       std::min(navigation_config::INTERMEDIATE_HEADING_TOLERANCE_RAD,navigation_config::TRANSIT_HEADING_START_RAD):
       navigation_config::TRANSIT_HEADING_START_RAD);
   if (targetHeading!=transitHeadingTarget_) { transitHeadingTarget_=targetHeading; transitHeadingActive_=false; heading_.ResetIntegral(); }
@@ -302,7 +318,7 @@ bool GoalNavigationRoutine::StableWallBias(const NavigationInput& in,int axis,do
   value=since>=0?bestValue:total/count; return true;
 }
 void GoalNavigationRoutine::ReferenceRearHeading(const NavigationInput& in,double wallXMM,double wallYMM,double since) {
-  headingCorrectionRad_=0;
+  headingCorrectionRad_=0; rearHeadingReliable_=false;
   const auto skip=[this](const char* reason) { sonarHeadingStatus_=reason; };
   if (!navigation_config::SONAR_HEADING_ENABLED) { skip("Disabled in RobotConfig.h"); return; }
   if (!StationaryForReference(in) || since<0 || history_.empty()) { skip("Waiting for settled wall samples"); return; }
@@ -358,9 +374,11 @@ void GoalNavigationRoutine::ReferenceRearHeading(const NavigationInput& in,doubl
     }
   }
   if (*std::max_element(innovations,innovations+3)-*std::min_element(innovations,innovations+3)>
-      robot_geometry::Radians(navigation_config::SONAR_HEADING_MAX_SPREAD_DEG)) { skip("Skipped: unstable rear angle"); return; }
+      robot_geometry::Radians(refineRearHeading_?navigation_config::STORAGE_SONAR_HEADING_MAX_SPREAD_DEG:
+          navigation_config::SONAR_HEADING_MAX_SPREAD_DEG)) { skip("Skipped: unstable rear angle"); return; }
   const double innovation=Median3(innovations);
-  headingCorrectionRad_=navigation_detail::RearHeadingStep(innovation);
+  rearHeadingReliable_=true; rearWallHeadingRad_=robot_geometry::Wrap(in.motion.pose.headingRad+innovation);
+  headingCorrectionRad_=navigation_detail::RearHeadingStep(innovation,refineRearHeading_);
   const auto degreeText=[](double radians) {
     const auto text=std::to_string(std::round(radians*1800/robot_geometry::PI)/10);
     return text.substr(0,text.find('.')+2);
@@ -371,7 +389,7 @@ void GoalNavigationRoutine::ReferenceRearHeading(const NavigationInput& in,doubl
 ArenaPoint GoalNavigationRoutine::ReferenceStopped(const NavigationInput& in,double wallXMM,double wallYMM,double since) {
   ArenaPoint correction={0,0};
   correctedAxes_=0;
-  headingCorrectionRad_=0;
+  headingCorrectionRad_=0; rearHeadingReliable_=false;
   if (!HealthyMotion(in) || !StationaryForReference(in)) return correction;
   ReferenceRearHeading(in,wallXMM,wallYMM,since);
   const double wall[2]={wallXMM,wallYMM};
@@ -443,8 +461,22 @@ bool GoalNavigationRoutine::CollectStoppedRanges(const NavigationInput& input,do
 void GoalNavigationRoutine::ConfirmPositionCorrection() {
   if (!NeedsPositionCorrection()) return;
   const bool updated=correctedAxes_!=0 || headingCorrectionRad_!=0;
+  const bool outsideWallTolerance=refineRearHeading_ && rearHeadingReliable_ &&
+      !navigation_detail::HeadingWithinTolerance(rearWallHeadingRad_,goal_.headingRad);
+  if (outsideWallTolerance && rearHeadingRefinements_<navigation_config::STORAGE_SONAR_HEADING_MAX_REFINEMENTS) {
+    // Localization has already committed the stopped reference. The following
+    // turn is a NEW motion phase, followed by a fresh stopped wall verification.
+    ++rearHeadingRefinements_; positionCorrection_={0,0}; headingCorrectionRad_=0;
+    Stop(); ResetIntegrals(); heading_.Reset(); worldVX_=worldVY_=0;
+    state_=State::AligningHeading; alignmentOnly_=false;
+    status_="Storage: aligning to validated rear-wall heading ("+std::to_string(rearHeadingRefinements_)+")";
+    return;
+  }
   positionCorrection_={0,0}; headingCorrectionRad_=0; state_=State::Complete;
-  status_=updated?"Stopped pose updated; next movement may start":"Stopped pose retained; no usable wall reference";
+  if (outsideWallTolerance) {
+    status_="Storage: rear-wall angle still outside tolerance; refinement limit reached";
+    sonarHeadingStatus_="Unconfirmed: residual rear-wall angle exceeds tolerance";
+  } else status_=updated?"Stopped pose updated; next movement may start":"Stopped pose retained; no usable wall reference";
 }
 void GoalNavigationRoutine::LimitClearance(const NavigationInput& in) {
   const auto& pose=in.motion.pose;

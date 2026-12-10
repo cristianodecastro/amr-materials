@@ -409,6 +409,16 @@ constexpr bool MirroredMotionRouteAndFourStops() {
   return next==4;
 }
 static_assert(MirroredMotionRouteAndFourStops(),"Route stops at ST1, DLR, DLL, ST3 in order; all other guides pass through and mirrored headings/walls are consistent");
+static_assert(position_driver_config::LEFT_CLEARANCE.yMM==850 && position_driver_config::RIGHT_CLEARANCE.yMM==850 &&
+    position_driver_config::LEFT_CLEARANCE.passHeadingToleranceDeg==10 &&
+    position_driver_config::RIGHT_CLEARANCE.passHeadingToleranceDeg==10 &&
+    position_driver_config::TAPE_STORAGE_1.alignRearWallHeading && position_driver_config::TAPE_STORAGE_3.alignRearWallHeading &&
+    !position_driver_config::DELIVERY_SLOTS_RIGHT.alignRearWallHeading && !position_driver_config::DELIVERY_SLOTS_LEFT.alignRearWallHeading,
+    "Clearance poses move down 50 mm and enforce 10 degrees; physical rear-wall refinement is scoped to ST1/ST3");
+static_assert(std::fabs(navigation_detail::RearHeadingStep(3*robot_geometry::PI/180,true)-3*robot_geometry::PI/180)<1e-9 &&
+    std::fabs(navigation_detail::RearHeadingStep(7*robot_geometry::PI/180,true))<=
+        navigation_config::STORAGE_SONAR_HEADING_MAX_STEP_DEG*robot_geometry::PI/180+1e-9,
+    "Validated storage references use the precision blend and retain their update cap");
 
 constexpr bool NewTaskStopsHaveTwoAxisWallViews() {
   for (const auto& point:position_driver_config::ROUTE) if (point.stop) {
@@ -504,7 +514,7 @@ constexpr bool MeasuredFootprintAndLeftCorridorFit() {
   return storage.xMM-navigation_detail::FootprintSupport(eastHeading,-1,0)>=robot_bounds_config::CLEARANCE_MM &&
       localization_config::ARENA_HEIGHT_MM-storage.yMM-navigation_detail::FootprintSupport(eastHeading,0,1)>=robot_bounds_config::CLEARANCE_MM;
 }
-static_assert(MeasuredFootprintAndLeftCorridorFit(),"Measured footprint fits west clearance at +/-10 degrees and the closer storage pose");
+static_assert(MeasuredFootprintAndLeftCorridorFit(),"Measured footprint fits left clearance at +/-10 degrees and the storage approach");
 
 constexpr bool AutonomousNeutralWheelDoesNotCauseSteering() {
   const double floor=wheel_drive_config::MIN_RUNNING_OUTPUT;

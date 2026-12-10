@@ -35,9 +35,12 @@ struct Waypoint {
   bool stop;
   double wallXMM,wallYMM;
   bool requireSettledHeading;
+  double passHeadingToleranceDeg; // 0 keeps an unconstrained pass-through heading
+  bool alignRearWallHeading; // validated rear-pair reference followed by physical yaw alignment
   constexpr Waypoint(const char* label,double x,double y,double heading,bool isStop=true,double wallX=-1,double wallY=-1,
-      bool settledHeading=false)
-      :name(label),xMM(x),yMM(y),headingDeg(heading),stop(isStop),wallXMM(wallX),wallYMM(wallY),requireSettledHeading(settledHeading) {}
+      bool settledHeading=false,double passHeadingTolerance=0,bool alignRearWall=false)
+      :name(label),xMM(x),yMM(y),headingDeg(heading),stop(isStop),wallXMM(wallX),wallYMM(wallY),requireSettledHeading(settledHeading),
+       passHeadingToleranceDeg(passHeadingTolerance),alignRearWallHeading(alignRearWall) {}
 };
 struct RangeSensorMount { double mountX_MM,mountY_MM,beamAngleDeg; };
 struct SonarConfig { int triggerDio,echoDio; const char* name; };

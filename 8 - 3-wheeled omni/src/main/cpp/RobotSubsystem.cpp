@@ -484,7 +484,7 @@ void RobotSubsystem::InitializeNavigationDashboard() {
         " Y="+(start.wallYMM>=0?DisplayWallInput(start.wallYMM):"keep")+
         " H="+(position_driver_config::SET_INITIAL_HEADING?DisplayWallInput(start.headingDeg):"keep");
   }).WithPosition(5,2).WithSize(3,1);
-  tab.AddString("Navigation P8-r68",[this] {
+  tab.AddString("Navigation P8-r70",[this] {
     if (hardware_.HasDriveFault()) return hardware_.GetDriveStatus();
     if (autoLiftStartupActive_) return std::string("First Auto: calibrating lift");
     if (!routineNotice_.empty()) return routineNotice_;
@@ -588,14 +588,16 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
     // Explicit guide positions are continuous pass-throughs; named task positions
     // are stops. The last guide, if no task follows, is itself a final stop.
     std::vector<RobotPose> guides;
+    std::vector<double> guideHeadingTolerances;
     while (nextPosition_+1<position_driver_config::ROUTE_COUNT && !position_driver_config::ROUTE[nextPosition_].stop) {
       const auto& guide=position_driver_config::ROUTE[nextPosition_++];
       guides.push_back({guide.xMM,guide.yMM,robot_geometry::Radians(guide.headingDeg)});
+      guideHeadingTolerances.push_back(robot_geometry::Radians(guide.passHeadingToleranceDeg));
     }
     activePosition_=nextPosition_++;
     const auto& goal=position_driver_config::ROUTE[activePosition_];
     if (!navigation_.StartGoal({goal.xMM,goal.yMM,robot_geometry::Radians(goal.headingDeg)},NavigationSample(now,dt),
-        guides,goal.wallXMM,goal.wallYMM,goal.requireSettledHeading)) {
+        guides,goal.wallXMM,goal.wallYMM,goal.requireSettledHeading,guideHeadingTolerances,goal.alignRearWallHeading)) {
       StopPositionDriver(navigation_.Status()); return;
     }
     enter(PositionStage::Driving,std::string("To ")+goal.name);

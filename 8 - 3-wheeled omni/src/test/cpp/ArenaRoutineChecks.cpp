@@ -455,6 +455,19 @@ void ContinuousGoalPoseChecks() {
   REQUIRE_ARENA(Near(nav.Forward(),0) && Near(nav.Left(),0) && nav.Yaw()>0);
   REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::Driving); // no stop/turn state handoff
 }
+void ClearancePassRequiresItsHeadingTolerance() {
+  GoalNavigationRoutine nav; auto in=MvpReference(nav);
+  for (auto& valid:in.valid) valid=false;
+  const double target=robot_geometry::Radians(-90),tolerance=robot_geometry::Radians(10);
+  in.motion.pose={500,850,robot_geometry::Radians(-78)};
+  REQUIRE_ARENA(nav.StartGoal({1500,850,target},in,{{500,850,target}},-1,-1,false,{tolerance}));
+  nav.Update(in);
+  REQUIRE_ARENA(nav.LegIndex()==0 && nav.GetState()==GoalNavigationRoutine::State::Driving && nav.Yaw()<0);
+  REQUIRE_ARENA(nav.Forward()==0 && nav.Left()==0); // XY is already inside the same 25 mm gate
+  in.motion.pose.headingRad=robot_geometry::Radians(-81);
+  in.motion.now+=0.02; nav.Update(in);
+  REQUIRE_ARENA(nav.LegIndex()==1 && std::hypot(nav.Forward(),nav.Left())>0);
+}
 void MinimumYawAndStationaryCorrectionChecks() {
   HeadingMotionControl yaw;
   const double minimum=navigation_config::MIN_YAW_RATE_RADPS,maximum=navigation_config::MAX_YAW_RATE_RADPS;
@@ -462,7 +475,7 @@ void MinimumYawAndStationaryCorrectionChecks() {
   const double withoutRate=yaw.Request(robot_geometry::Radians(2),0,0,0.02,tolerance,1,maximum,minimum,0);
   REQUIRE_ARENA(withoutRate>0 && withoutRate>=minimum && withoutRate<=maximum);
   yaw.Reset();
-  REQUIRE_ARENA(yaw.Request(robot_geometry::Radians(0.5),minimum,0,0.02,tolerance,1,maximum,minimum)==0);
+  REQUIRE_ARENA(yaw.Request(0.5*tolerance,minimum,0,0.02,tolerance,1,maximum,minimum)==0);
   yaw.Reset();
   const double withRate=yaw.Request(robot_geometry::Radians(2),0,robot_geometry::Radians(40),0.02,tolerance,1,maximum,minimum,0);
   REQUIRE_ARENA(withRate<=withoutRate+1e-9);
@@ -688,6 +701,49 @@ void HeadingReferenceCannotCreateEncoderMotion() {
   REQUIRE_ARENA(Near(odometry.Pose().x_MM,500) && Near(odometry.Pose().y_MM,700));
   REQUIRE_ARENA(Near(odometry.Pose().headingRad,robot_geometry::Radians(-179)));
   REQUIRE_ARENA(Near(odometry.ForwardSpeed(),0) && Near(odometry.LeftSpeed(),0));
+}
+// Stopped observations and explicit measured headings; no robot dynamics model.
+void StorageRearWallReferenceIsFollowedByPhysicalAlignment() {
+  for (bool havePair:{true,false}) {
+    GoalNavigationRoutine nav; auto in=MvpReference(nav);
+    for (auto& valid:in.valid) valid=false;
+    in.motion.pose={500,700,0}; in.driveOutputsZero=true; in.stoppedSince=in.motion.now;
+    const double physicalHeading=robot_geometry::Radians(3);
+    for (int sensor:{1,3}) {
+      const double lateral=sensor==1?86.4:-86.4;
+      in.rangeMM[sensor]=(700-83*std::cos(physicalHeading)-lateral*std::sin(physicalHeading))/std::cos(physicalHeading);
+      in.valid[sensor]=sensor==1 || havePair;
+    }
+    REQUIRE_ARENA(nav.StartGoal({500,700,0},in,{},-1,0,true,{},true));
+    for (int packet=0;packet<100 && !nav.NeedsPositionCorrection();++packet) {
+      in.motion.now+=0.02; in.stamp[1]=in.stamp[3]=in.motion.now; nav.Update(in);
+    }
+    REQUIRE_ARENA(nav.NeedsPositionCorrection() && nav.Forward()==0 && nav.Left()==0 && nav.Yaw()==0);
+    const auto xy=nav.PositionCorrection();
+    in.motion.pose.x_MM+=xy.x; in.motion.pose.y_MM+=xy.y;
+    in.motion.pose.headingRad=robot_geometry::Wrap(in.motion.pose.headingRad+nav.HeadingCorrectionRad());
+    nav.ConfirmPositionCorrection();
+    if (!havePair) {
+      REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::Complete); // no sensor-driven block
+      continue;
+    }
+    REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::AligningHeading);
+    in.motion.now+=0.02; nav.Update(in);
+    REQUIRE_ARENA(nav.Yaw()<0 && nav.Forward()==0 && nav.Left()==0);
+    // Supply the measured aligned pose and a NEW matching pair, then reverify.
+    in.motion.pose={500,700,0}; in.rangeMM[1]=in.rangeMM[3]=617;
+    for (int packet=0;packet<100 && nav.GetState()!=GoalNavigationRoutine::State::Complete;++packet) {
+      in.motion.now+=0.02; in.stamp[1]=in.stamp[3]=in.motion.now; nav.Update(in);
+      if (nav.NeedsPositionCorrection()) {
+        const auto correction=nav.PositionCorrection();
+        in.motion.pose.x_MM+=correction.x; in.motion.pose.y_MM+=correction.y;
+        in.motion.pose.headingRad=robot_geometry::Wrap(in.motion.pose.headingRad+nav.HeadingCorrectionRad());
+        nav.ConfirmPositionCorrection();
+      }
+    }
+    REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::Complete);
+    REQUIRE_ARENA(nav.Forward()==0 && nav.Left()==0 && nav.Yaw()==0);
+  }
 }
 void UnusableAndCloseRangesNeverVetoMotion() {
   GoalNavigationRoutine nav; auto in=MvpReference(nav);
@@ -921,7 +977,7 @@ void CriticalHeadingRequiresActualSettledTolerance() {
   GoalNavigationRoutine nav; auto in=MvpReference(nav);
   for (auto& valid:in.valid) valid=false;
   const double target=-robot_geometry::PI/2;
-  in.motion.pose={400,700,target+robot_geometry::Radians(0.5)};
+  in.motion.pose={400,700,target+0.5*heading_control_config::HEADING_TOLERANCE_RAD};
   REQUIRE_ARENA(nav.StartGoal({400,700,target},in,{},-1,-1,true));
   nav.Update(in);
   REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::SettlingHeading);
@@ -969,6 +1025,7 @@ void RunActiveChecks() {
   BoundedLateSamplesKeepOdometryAndAutoDriveHealthy(); HealthFailuresIdentifyTheirActualSource();
   RangeCorrectionsUseEachBeamHeadingAndMount(); BothRearSonarsReferenceWithFullObliqueMounts(); UnusableAndCloseRangesNeverVetoMotion();
   RearSonarYawReferenceIsBoundedAndOptional(); HeadingReferenceCannotCreateEncoderMotion();
+  ClearancePassRequiresItsHeadingTolerance(); StorageRearWallReferenceIsFollowedByPhysicalAlignment();
   StoppedGoalCorrectionRequiresFreshStationaryRange(); MvpCodeRouteInput(); StartUsesAvailableYWithoutWaitingForRearX();
   KnownPlacementRejectsOldPoseAndWrongWallReturns(); GoalStopUsesMeasuredPositionRatherThanPrediction();
   ObliqueStoppedReferenceIsNormalOnlyAndNeverRestarts();

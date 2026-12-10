@@ -8,28 +8,32 @@
 // For each waypoint: name, X, Y, heading, stop, X-wall, Y-wall.
 // Wall -1 keeps that odometry axis. Requested initial axes start from the
 // configured pose, then use consistent readings. stop=false is a transit guide.
-// Optional final true requires the critical heading tolerance AFTER coasting.
+// Final optional fields: settled-heading required, pass-heading tolerance (deg),
+// and rear-wall physical heading refinement. 0 disables a pass-heading constraint.
 namespace position_driver_config {
 // Mirror across X=1000 mm. North-zero/CCW-positive yaw changes sign.
 constexpr Waypoint Mirrored(Waypoint point,const char* name) {
   return {name,2000-point.xMM,point.yMM,-point.headingDeg,point.stop,
-      point.wallXMM>=0?2000-point.wallXMM:-1,point.wallYMM,point.requireSettledHeading};
+      point.wallXMM>=0?2000-point.wallXMM:-1,point.wallYMM,point.requireSettledHeading,
+      point.passHeadingToleranceDeg,point.alignRearWallHeading};
 }
 // A crossing may be traversed in either direction without duplicating its XY.
 constexpr Waypoint Facing(Waypoint point,double heading) { point.headingDeg=heading; return point; }
 
 static constexpr Waypoint START={"Start",1000,900,-90,true,0,1200};
-static constexpr Waypoint TAPE_STORAGE_1={"ST1 - Tape storage 1",500,1760,-90,true,0,2000,true};
+static constexpr Waypoint TAPE_STORAGE_1={"ST1 - Tape storage 1",500,1760,-90,true,0,2000,true,0,true};
 static constexpr Waypoint TAPE_STORAGE_3=Mirrored(TAPE_STORAGE_1,"ST3 - Tape storage 3");
 static constexpr Waypoint DELIVERY_SLOTS_RIGHT={"DLR - Delivery slots right",1700,500,90,true,2000,0,true};
 static constexpr Waypoint DELIVERY_SLOTS_LEFT=Mirrored(DELIVERY_SLOTS_RIGHT,"DLL - Delivery slots left");
 
-static constexpr Waypoint LEFT_CLEARANCE={"Left clearance",270,900,-90,false,0,-1};
+// Clearance turn poses are 50 mm below their previous Y=900 row.
+static constexpr double CLEARANCE_HEADING_TOLERANCE_DEG=10;
+static constexpr Waypoint LEFT_CLEARANCE={"Left clearance",270,850,-90,false,0,-1,false,CLEARANCE_HEADING_TOLERANCE_DEG};
 static constexpr Waypoint RIGHT_CLEARANCE=Mirrored(LEFT_CLEARANCE,"Right clearance");
 // Stay outside the horizontal wall until at storage Y, then approach on one axis.
 static constexpr Waypoint LEFT_STORAGE_APPROACH={"Left storage approach",LEFT_CLEARANCE.xMM,TAPE_STORAGE_1.yMM,-90,false};
 static constexpr Waypoint RIGHT_STORAGE_APPROACH=Mirrored(LEFT_STORAGE_APPROACH,"Right storage approach");
-// Cross above the lower divider and below the horizontal wall, facing along X.
+// Keep the central crossing row at Y=900, above the lower divider, facing along X.
 static constexpr Waypoint LEFT_CROSSING={"Left crossing",500,900,-90,false};
 static constexpr Waypoint RIGHT_CROSSING=Mirrored(LEFT_CROSSING,"Right crossing");
 // Finish large heading changes below the horizontal wall, away from outer walls.
@@ -114,6 +118,8 @@ static constexpr double HEADING_I_LIMIT_RADPS=HEADING_I_LIMIT_DPS*robot_geometry
 static constexpr double WALL_BLEND=0.25;
 // Rear-sonar heading reference weight (0..1); lower trusts each stopped check less.
 static constexpr double SONAR_HEADING_BLEND=0.5;
+// Storage final alignment trusts a fully validated rear-wall observation more strongly.
+static constexpr double STORAGE_SONAR_HEADING_BLEND=1.0;
 }
 
 // HEADING RATE CONTRIBUTIONS: temporarily off for the angle-only experiment.
@@ -348,10 +354,10 @@ static constexpr double COBRA_TAPE_V[4]={4.997559,4.997559,4.997559,4.997559};
 }
 
 namespace heading_control_config {
-static constexpr double FINAL_HEADING_TOLERANCE_DEG=1;
+static constexpr double FINAL_HEADING_TOLERANCE_DEG=0.15;
 static constexpr double HEADING_TOLERANCE_RAD=FINAL_HEADING_TOLERANCE_DEG*robot_geometry::PI/180;
 static constexpr double STATIONARY_SPEED_MMPS=8,STATIONARY_YAW_DPS=0.5;
-static constexpr double HOLD_HEADING_DEADBAND_DEG=0.25;
+static constexpr double HOLD_HEADING_DEADBAND_DEG=FINAL_HEADING_TOLERANCE_DEG;
 static constexpr double HOLD_HEADING_DEADBAND_RAD=HOLD_HEADING_DEADBAND_DEG*robot_geometry::PI/180;
 static constexpr double HOLD_YAW_ACCEL_DPS2=90; // Auto heading only; Teleop keeps its own ramp
 static constexpr double HOLD_YAW_ACCEL_RADPS2=HOLD_YAW_ACCEL_DPS2*robot_geometry::PI/180;
@@ -437,6 +443,19 @@ static constexpr double SONAR_HEADING_MAX_PAIR_SKEW_S=0.15;
 static constexpr double SONAR_HEADING_MAX_RANGE_MM=1500;
 // Assumed half-width of the documented 15-degree beam, for wall-end clearance.
 static constexpr double SONAR_HEADING_BEAM_HALF_ANGLE_DEG=7.5;
+// ST1/ST3 only: bound each reference update while allowing a few-degree correction.
+static constexpr double STORAGE_SONAR_HEADING_MAX_STEP_DEG=5;
+// Accepted storage measurements update the frame fully; the configured goal window avoids unnecessary turns.
+static constexpr double STORAGE_SONAR_HEADING_DEADBAND_DEG=0;
+// Require tighter agreement of the three stopped rear-pair angle estimates.
+static constexpr double STORAGE_SONAR_HEADING_MAX_SPREAD_DEG=1.0;
+// At most this many physical yaw refinements; unavailable sonar never blocks arrival.
+static constexpr unsigned STORAGE_SONAR_HEADING_MAX_REFINEMENTS=2;
+static_assert(STORAGE_SONAR_HEADING_BLEND>0 && STORAGE_SONAR_HEADING_BLEND<=1 &&
+    STORAGE_SONAR_HEADING_MAX_STEP_DEG>0 && STORAGE_SONAR_HEADING_DEADBAND_DEG>=0 &&
+    STORAGE_SONAR_HEADING_DEADBAND_DEG<heading_control_config::FINAL_HEADING_TOLERANCE_DEG &&
+    STORAGE_SONAR_HEADING_MAX_SPREAD_DEG>0 && STORAGE_SONAR_HEADING_MAX_REFINEMENTS>0,
+    "Storage rear-wall refinement settings must be valid");
 static_assert(SONAR_HEADING_BLEND>=0 && SONAR_HEADING_BLEND<=1 && SONAR_HEADING_MAX_STEP_DEG>0 &&
     SONAR_HEADING_DEADBAND_DEG>=0 && SONAR_HEADING_DEADBAND_DEG<SONAR_HEADING_MAX_DIFFERENCE_DEG &&
     SONAR_HEADING_MAX_TILT_DEG>0 && SONAR_HEADING_MAX_TILT_DEG<45 && SONAR_HEADING_MAX_SPREAD_DEG>0 &&

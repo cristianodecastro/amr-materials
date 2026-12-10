@@ -53,12 +53,14 @@ constexpr double RearWallHeading(double leftRange,double rightRange,int axis,dou
   const double angle=normal+std::atan2(rightRange-leftRange,localization_config::SONAR_SPACING_MM);
   return angle>robot_geometry::PI?angle-2*robot_geometry::PI:angle;
 }
-constexpr double RearHeadingStep(double innovationRad) {
+constexpr double RearHeadingStep(double innovationRad,bool storagePrecision=false) {
   const double errorDeg=innovationRad*180/robot_geometry::PI;
-  if (!std::isfinite(errorDeg) || std::fabs(errorDeg)<=navigation_config::SONAR_HEADING_DEADBAND_DEG ||
+  const double deadband=storagePrecision?navigation_config::STORAGE_SONAR_HEADING_DEADBAND_DEG:navigation_config::SONAR_HEADING_DEADBAND_DEG;
+  const double limit=storagePrecision?navigation_config::STORAGE_SONAR_HEADING_MAX_STEP_DEG:navigation_config::SONAR_HEADING_MAX_STEP_DEG;
+  const double blend=storagePrecision?navigation_config::STORAGE_SONAR_HEADING_BLEND:navigation_config::SONAR_HEADING_BLEND;
+  if (!std::isfinite(errorDeg) || std::fabs(errorDeg)<=deadband ||
       std::fabs(errorDeg)>navigation_config::SONAR_HEADING_MAX_DIFFERENCE_DEG) return 0;
-  return std::max(-navigation_config::SONAR_HEADING_MAX_STEP_DEG,
-      std::min(navigation_config::SONAR_HEADING_MAX_STEP_DEG,errorDeg*navigation_config::SONAR_HEADING_BLEND))*robot_geometry::PI/180;
+  return std::max(-limit,std::min(limit,errorDeg*blend))*robot_geometry::PI/180;
 }
 constexpr RobotPose BackwardGoal(const RobotPose& pose,double distanceMM) {
   // Arena 0 points north, positive yaw turns west.
@@ -76,7 +78,9 @@ constexpr double FootprintSupport(double headingRad,double nx,double ny) {
 }
 constexpr bool ValidWaypoint(const Waypoint& point) {
   return point.name && std::isfinite(point.xMM) && std::isfinite(point.yMM) && std::isfinite(point.headingDeg) &&
-      (!point.requireSettledHeading || point.stop) &&
+      (!point.requireSettledHeading || point.stop) && (!point.alignRearWallHeading || point.stop) &&
+      std::isfinite(point.passHeadingToleranceDeg) && point.passHeadingToleranceDeg>=0 && point.passHeadingToleranceDeg<=180 &&
+      (point.passHeadingToleranceDeg==0 || !point.stop) &&
       point.xMM>=0 && point.xMM<=localization_config::ARENA_WIDTH_MM &&
       point.yMM>=0 && point.yMM<=localization_config::ARENA_HEIGHT_MM &&
       point.headingDeg>=-180 && point.headingDeg<=180 &&
@@ -204,7 +208,8 @@ class GoalNavigationRoutine {
   void Enter();
   bool InitializePose(const PoseInitialization& settings);
   bool StartGoal(RobotPose goal,const NavigationInput& in,const std::vector<RobotPose>& intermediates={},
-      double wallXMM=-1,double wallYMM=-1,bool requireSettledHeading=false);
+      double wallXMM=-1,double wallYMM=-1,bool requireSettledHeading=false,
+      const std::vector<double>& guideHeadingTolerancesRad={},bool refineRearHeading=false);
   bool StartHeadingAlignment(double headingRad,const NavigationInput& in,
       double maxYaw=navigation_config::MAX_YAW_RATE_RADPS,
       double acceleration=heading_control_config::HOLD_YAW_ACCEL_RADPS2);
@@ -268,12 +273,16 @@ class GoalNavigationRoutine {
   unsigned correctedAxes_=0;
   double forward_=0,left_=0,yaw_=0;
   std::vector<RobotPose> route_;
+  std::vector<double> guideHeadingTolerancesRad_;
   unsigned leg_=0;
   ArenaPoint legStart_={0,0};
   bool carryHeading_=false;
   bool transitHeadingActive_=false;
   bool finalToleranceActive_=false;
   bool requireSettledHeading_=false,alignmentOnly_=false;
+  bool refineRearHeading_=false,rearHeadingReliable_=false;
+  double rearWallHeadingRad_=0;
+  unsigned rearHeadingRefinements_=0;
   double alignmentMaxYaw_=navigation_config::MAX_YAW_RATE_RADPS;
   double alignmentYawAccel_=heading_control_config::HOLD_YAW_ACCEL_RADPS2;
   double transitHeadingTarget_=0;
