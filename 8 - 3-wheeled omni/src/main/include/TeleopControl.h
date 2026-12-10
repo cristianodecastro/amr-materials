@@ -8,11 +8,6 @@
 // mean UP. End switches stop only M3, never the omni drive.
 class LiftController {
  public:
-  static constexpr bool FrontSonarClear(bool known,double heightMM,bool upper,bool lower) {
-    if (lower) return false;
-    return upper || (known && std::isfinite(heightMM) &&
-        heightMM>=lift_config::FRONT_SONAR_CLEAR_HEIGHT_MM-lift_config::POSITION_TOLERANCE_MM);
-  }
   constexpr void Stop() {
     output_=0; blockedUp_=blockedDown_=false; status_="Lift stopped";
   }
@@ -434,6 +429,13 @@ class EncoderGyroOdometry {
   }
   void CorrectPosition(double dx,double dy) {
     if (std::isfinite(dx) && std::isfinite(dy)) { pose_.x_MM+=dx; pose_.y_MM+=dy; }
+  }
+  void CorrectHeading(double delta) {
+    if (!std::isfinite(delta)) return;
+    // Update pose AND gyro-to-arena offset together. The next unchanged IMU
+    // sample must not appear as physical rotation or fictitious XY movement.
+    pose_.headingRad=robot_geometry::Wrap(pose_.headingRad+delta);
+    offset_=robot_geometry::Wrap(offset_+delta);
   }
   const RobotPose& Pose() const { return pose_; }
   bool Healthy() const { return healthy_; }

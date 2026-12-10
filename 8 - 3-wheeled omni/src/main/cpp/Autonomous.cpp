@@ -59,98 +59,97 @@ std::string HeadingMotionControl::CheckFeedback(double previousRequest,double me
 
 void TapeSearchController::Start(const RobotPose& pose,double now) {
   startPose_=pose; started_=now; activeTime_=travel_=forward_=left_=yaw_=0;
-  running_=true; found_=fault_=tapeLatched_=false; heading_.Reset();
-  centerIntegral_.Reset(); crossIntegral_.Reset();
+  state_=State::Approaching; heading_.Reset(); stoppedPose_.Reset();
   centeredSince_=verifySince_=-1;
-  status_="Searching robot-right for all four channels on tape";
+  status_="Tape: constant-speed robot-right approach; holding target heading";
 }
 void TapeSearchController::Abort() {
-  running_=false; forward_=left_=yaw_=0; heading_.Reset(); centerIntegral_.Reset(); crossIntegral_.Reset();
-  tapeLatched_=false; centeredSince_=verifySince_=-1;
-  status_="Tape centring stopped";
+  state_=State::Aborted; forward_=left_=yaw_=0; heading_.Reset(); stoppedPose_.Reset();
+  centeredSince_=verifySince_=-1;
+  status_="Tape task stopped";
 }
-void TapeSearchController::Fail(const std::string& reason) { Abort(); fault_=true; status_=reason; }
-void TapeSearchController::Update(const MotionInput& m,const double (&levels)[4],const LineReading& line,bool valid,double stamp,bool stationary) {
-  const double oldForward=forward_,oldLeft=left_,oldYaw=yaw_; forward_=left_=yaw_=0;
+void TapeSearchController::Fail(const std::string& reason) { Abort(); state_=State::Fault; status_=reason; }
+void TapeSearchController::Update(const MotionInput& m,const LineReading& line,bool valid,double stamp,bool stationary) {
+  const double oldYaw=yaw_; forward_=left_=yaw_=0;
   if (m.stopRequested) { Abort(); return; }
-  if (!running_) return;
+  if (!Running()) return;
   if (!m.healthy || !robot_geometry::Finite(m.pose) || !std::isfinite(m.now) || !std::isfinite(m.dt) ||
       !std::isfinite(m.yawRateRadps) || m.dt<=0 || m.dt>localization_config::AUTO_MAX_SAMPLE_GAP_S) {
-    Fail("Tape centring: control/IMU unavailable - stopped"); return;
+    Fail("Tape: control/IMU unavailable - stopped"); return;
   }
   travel_=std::hypot(m.pose.x_MM-startPose_.x_MM,m.pose.y_MM-startPose_.y_MM);
-  const bool fresh=valid && line.communicationValid && std::isfinite(stamp) && stamp>=started_ && stamp<=m.now &&
+  const bool fresh=valid && line.communicationValid && AboveThreshold(line.volts,0,true) &&
+      std::isfinite(stamp) && stamp>=started_ && stamp<=m.now &&
       m.now-stamp<=localization_config::SENSOR_STALE_S;
   if (!fresh) {
-    heading_.Reset(); centerIntegral_.Reset(); crossIntegral_.Reset();
-    centeredSince_=verifySince_=-1; status_="Waiting for fresh valid Cobra data"; return;
-  }
-  for (double level:levels) if (!std::isfinite(level) || level<0 || level>1) {
-    heading_.Reset(); centerIntegral_.Reset(); crossIntegral_.Reset();
-    centeredSince_=verifySince_=-1; status_="Waiting for valid Cobra levels"; return;
+    heading_.Reset(); stoppedPose_.Reset(); centeredSince_=verifySince_=-1;
+    // A latched tape detection never restarts translation after a data dropout.
+    if (state_==State::AligningHeading) state_=State::Settling;
+    status_="Tape: waiting for fresh valid Cobra data - neutral"; return;
   }
   const double step=std::min(m.dt,localization_config::AUTO_MAX_CONTROL_STEP_S);
-  activeTime_+=m.dt;
   const auto issue=heading_.CheckFeedback(oldYaw,m.yawRateRadps,step);
   if (!issue.empty()) { Fail(issue); return; }
-  if (Centered(line.volts,line.communicationValid)) tapeLatched_=true;
-  if (tapeLatched_) {
-    centerIntegral_.Reset(); crossIntegral_.Reset();
-    // Once all four are on black, verify at true neutral: no heading hold may
-    // rotate the array off the tape during this stopped observation window.
-    yaw_=0; heading_.Reset();
-    status_="Tape threshold crossed; neutral while verifying";
-    if (stationary) {
-      if (verifySince_<0) verifySince_=m.now;
-      if (RetainsTape(line.volts,line.communicationValid)) {
-        if (centeredSince_<0) centeredSince_=m.now;
-        if (stamp>=centeredSince_ && stamp-centeredSince_>=position_driver_config::CENTER_SETTLE_S) {
-          found_=true; running_=false;
-          status_="Tape confirmed on all four channels - stopped";
-        }
-      } else {
-        centeredSince_=-1;
-        status_="Tape was detected; neutral while rechecking stopped readings";
-      }
-      if (!found_ && m.now-verifySince_>=position_driver_config::CENTER_VERIFY_TIMEOUT_S)
-        Fail("Tape detected but lost while stopping - stopped; check placement/readings");
-    } else centeredSince_=verifySince_=-1;
+  const bool onTape=Centered(line.volts,true);
+  const double headingError=robot_geometry::Wrap(startPose_.headingRad-m.pose.headingRad);
+  const auto headingRequest=[&] {
+    // Same controller, gains, critical tolerance and yaw limits as navigation.
+    return heading_.Request(headingError,oldYaw,m.yawRateRadps,step,
+        heading_control_config::HEADING_TOLERANCE_RAD,navigation_config::HEADING_KP,
+        navigation_config::MAX_YAW_RATE_RADPS,navigation_config::MIN_YAW_RATE_RADPS);
+  };
+  if (state_==State::Approaching) {
+    if (onTape) {
+      // Latch immediately, then observe the real stopped pose before deciding
+      // whether a final heading adjustment is needed. Never fake the gyro angle.
+      state_=State::Settling; heading_.Reset(); stoppedPose_.Reset();
+      centeredSince_=verifySince_=-1;
+      status_="Tape detected: neutral while motion settles"; return;
+    }
+    activeTime_+=m.dt;
+    if (travel_>=position_driver_config::SCAN_MAX_TRAVEL_MM || activeTime_>=position_driver_config::SCAN_TIMEOUT_S) {
+      Fail("Tape not found within scan distance/time - stopped"); return;
+    }
+    const auto request=RightwardRequest(position_driver_config::SCAN_SPEED_MMPS);
+    forward_=request.x; left_=request.y; yaw_=headingRequest();
+    status_="Tape: constant-speed robot-right approach; correcting heading as needed";
     return;
   }
-  const double headingError=robot_geometry::Wrap(startPose_.headingRad-m.pose.headingRad);
-  yaw_=heading_.Request(headingError,oldYaw,m.yawRateRadps,step,heading_control_config::HEADING_TOLERANCE_RAD);
-  centeredSince_=-1;
-  if (travel_>=position_driver_config::SCAN_MAX_TRAVEL_MM || activeTime_>=position_driver_config::SCAN_TIMEOUT_S) {
-    Fail("Tape not centred within scan distance/time - stopped"); return;
+  if (state_==State::AligningHeading) {
+    yaw_=headingRequest(); // Translation remains zero after detection.
+    status_="Tape detected: aligning to the configured goal heading";
+    if (yaw_==0) {
+      state_=State::Settling; stoppedPose_.Reset(); heading_.Reset();
+      centeredSince_=verifySince_=-1;
+      status_="Tape: heading correction released; waiting for motion to settle";
+    }
+    return;
   }
-  const bool tapeVisible=DetectedChannel(levels,true)>=0;
-  double rightward=position_driver_config::SCAN_SPEED_MMPS;
-  if (tapeVisible) {
-    // Coverage deficit is nonnegative. PI varies speed but cannot request left.
-    const double error=CoverageError(levels);
-    const double base=error*position_driver_config::CENTER_KP_MMPS;
-    const double integral=centerIntegral_.Update(error,step,position_driver_config::CENTER_KI_MMPS,
-        position_driver_config::CENTER_I_LIMIT_MMPS,base,position_driver_config::SCAN_SPEED_MMPS);
-    rightward=std::min(position_driver_config::SCAN_SPEED_MMPS,
-        std::max(position_driver_config::CENTER_MIN_SPEED_MMPS,base+integral));
-  } else centerIntegral_.Reset();
-  // Hold the starting heading and forward coordinate while scanning laterally.
-  const double startAngle=robot_geometry::ArenaAngle(startPose_.headingRad);
-  const double crossError=std::cos(startAngle)*(startPose_.x_MM-m.pose.x_MM)+
-      std::sin(startAngle)*(startPose_.y_MM-m.pose.y_MM);
-  double correction=0;
-  if (std::fabs(crossError)>position_driver_config::SCAN_CROSS_DEADBAND_MM) {
-    const double base=position_driver_config::SCAN_CROSS_KP*crossError;
-    const double integral=crossIntegral_.Update(crossError,step,position_driver_config::SCAN_CROSS_KI,
-        position_driver_config::SCAN_CROSS_I_LIMIT_MMPS,base,position_driver_config::SCAN_CROSS_MAX_MMPS);
-    correction=std::max(-position_driver_config::SCAN_CROSS_MAX_MMPS,std::min(position_driver_config::SCAN_CROSS_MAX_MMPS,base+integral));
-  } else crossIntegral_.Reset();
-  // Robot-relative right at EVERY arena heading. Forward correction remains
-  // independent and can never change the sign of the lateral request.
-  const auto request=RightwardRequest(rightward,correction);
-  const double wantedForward=request.x,wantedLeft=request.y;
-  const double df=wantedForward-oldForward,dl=wantedLeft-oldLeft,change=std::hypot(df,dl);
-  const double fraction=change>0?std::min(1.0,position_driver_config::SCAN_ACCEL_MMPS2*step/change):1;
-  forward_=oldForward+df*fraction; left_=oldLeft+dl*fraction;
-  status_=tapeVisible?"Approaching tape robot-right; awaiting all four black":"Scanning robot-right; holding arrival heading";
+  // Settling requires actual zero drive/speed AND a quiet raw odometry pose.
+  // The verification timer excludes coasting and heading-adjustment time.
+  heading_.Reset();
+  if (!stoppedPose_.Update(m.pose,m.now,stationary)) {
+    centeredSince_=verifySince_=-1;
+    status_="Tape detected: neutral while motion settles"; return;
+  }
+  if (!navigation_detail::HeadingWithinTolerance(m.pose.headingRad,startPose_.headingRad)) {
+    state_=State::AligningHeading; stoppedPose_.Reset();
+    centeredSince_=verifySince_=-1;
+    status_="Tape detected: final heading outside goal tolerance"; return;
+  }
+  if (verifySince_<0) verifySince_=m.now;
+  if (RetainsTape(line.volts,true)) {
+    if (centeredSince_<0) centeredSince_=m.now;
+    // Hysteresis retains a candidate; only the full detection threshold can
+    // finish the task, together with a settled heading inside goal tolerance.
+    if (onTape && stamp>=centeredSince_ &&
+        stamp-centeredSince_>=position_driver_config::CENTER_SETTLE_S) {
+      state_=State::Complete;
+      status_="Tape and critical goal heading confirmed - stopped";
+      return;
+    }
+  } else centeredSince_=-1;
+  status_="Tape: heading settled; verifying all four Cobra channels";
+  if (m.now-verifySince_>=position_driver_config::CENTER_VERIFY_TIMEOUT_S)
+    Fail("Tape lost after stopping/alignment - stopped; check Cobra readings");
 }

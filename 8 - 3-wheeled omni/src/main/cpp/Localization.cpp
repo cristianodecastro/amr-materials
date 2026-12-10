@@ -20,10 +20,12 @@ void Localization::SetAutonomousMode(bool autonomous) {
   stationaryYaw_.Clear(); headingYawDeg_=hardware_->GetYawDegrees();
   Reset(pose.x_MM,pose.y_MM,pose.headingRad*180/robot_geometry::PI);
 }
-void Localization::ApplyReference(RobotPose pose,bool resetHeading) {
+void Localization::ApplyReference(RobotPose pose,bool resetHeading,double headingCorrection) {
   if (resetHeading) { Reset(pose.x_MM,pose.y_MM,pose.headingRad*180/robot_geometry::PI); return; }
-  // Preserve yaw offset, encoder baselines and feedback timing for heading '-'.
+  // Preserve baselines and timing. A validated rear-pair correction adjusts
+  // the arena offset only; a missing reference leaves the gyro frame intact.
   odometry_.CorrectPosition(pose.x_MM-odometry_.Pose().x_MM,pose.y_MM-odometry_.Pose().y_MM);
+  if (autonomousMode_) odometry_.CorrectHeading(headingCorrection);
   teleopTelemetry_.SetPosition(pose.x_MM,pose.y_MM);
 }
 void Localization::UpdateOdometry(double dtSeconds,double now) {

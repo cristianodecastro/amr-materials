@@ -26,30 +26,26 @@ static constexpr bool SET_INITIAL_HEADING=true; // false keeps the current gyro 
 static constexpr Waypoint ROUTE[]={WEST_CLEARANCE,STORAGE_LEFT,TAPE_STORAGE_1};
 static constexpr unsigned ROUTE_COUNT=sizeof(ROUTE)/sizeof(ROUTE[0]);
 // After ROUTE, wait for Next task before scanning and centring on tape.
-// Maximum requested robot-right tape-seeking speed (mm/s). Raise to seek faster;
-// partial-tape PI may request less, and the PWM floor can dominate low requests.
+// Constant requested robot-right tape speed (mm/s). Raise to seek faster.
+// Shared wheel output limits/PWM floors still apply; heading uses navigation gains.
 static constexpr double SCAN_SPEED_MMPS=60;
-// Tape speed ramp (mm/s^2). Raise to accelerate faster; lower for a gentler start.
-static constexpr double SCAN_ACCEL_MMPS2=80;
-static constexpr double SCAN_CROSS_MAX_MMPS=30,SCAN_CROSS_DEADBAND_MM=10;
 static constexpr double SCAN_MAX_TRAVEL_MM=300,SCAN_TIMEOUT_S=20;
-static constexpr double TAPE_BLACK_LEVEL=0.55;
-static constexpr unsigned TAPE_CHANNEL_MASK=0xF;
-// Minimum nonzero tape speed request (mm/s); lower softens approach above the PWM floor.
-static constexpr double CENTER_MIN_SPEED_MMPS=30;
 // All four channels at/above this voltage trigger an immediate stop. Lowering
 // catches tape sooner; 4.5 V avoids requiring the former ~4.948 V near saturation.
 static constexpr double CENTER_DETECT_MIN_V=4.50;
 // Retain the candidate down to this voltage while stopped; lower adds noise
 // tolerance without letting a white-floor reading start detection.
 static constexpr double CENTER_HOLD_MIN_V=4.30;
-// Fresh retained readings must persist this long while physically stopped (s).
+// Fresh retained readings must persist this long while stopped and aligned (s).
+// Completion also requires all channels back at CENTER_DETECT_MIN_V or higher.
 static constexpr double CENTER_SETTLE_S=0.30;
-// Maximum verification time AFTER motion settles (s). If tape was lost during
-// coasting, stay stopped instead of resuming blindly past the line.
+// Maximum verification time AFTER motion settles AND heading is in tolerance (s).
+// If tape was lost, stay stopped instead of resuming blindly past the line.
 static constexpr double CENTER_VERIFY_TIMEOUT_S=1.0;
 static_assert(CENTER_HOLD_MIN_V>0 && CENTER_HOLD_MIN_V<CENTER_DETECT_MIN_V && CENTER_DETECT_MIN_V<=5 &&
     CENTER_VERIFY_TIMEOUT_S>CENTER_SETTLE_S,"Tape voltage thresholds and verification time must be ordered");
+static_assert(SCAN_SPEED_MMPS>0 && SCAN_MAX_TRAVEL_MM>0 && SCAN_TIMEOUT_S>0 && CENTER_SETTLE_S>0,
+    "Tape approach speed, travel/time bounds and verification interval must be positive");
 // Automatic follow-up after centring: retreat first, then lower the lift.
 static constexpr double BACKWARD_AFTER_TAPE_MM=150,LIFT_AFTER_TAPE_MM=10;
 }
@@ -69,7 +65,7 @@ static constexpr double BACKWARD_AFTER_TAPE_MM=150,LIFT_AFTER_TAPE_MM=10;
 // error reversal. Integral terms affect motor requests, never the gyro angle.
 // ============================================================================
 
-// AUTONOMOUS XY AND HEADING: route travel, final approach, retreat.
+// AUTONOMOUS XY AND HEADING: route travel, final approach, tape heading, retreat.
 namespace navigation_config {
 // XY speed per mm of error (1/s); raise for stronger position correction.
 static constexpr double POSITION_KP=1.5;
@@ -89,6 +85,8 @@ static constexpr double HEADING_I_LIMIT_RADPS=HEADING_I_LIMIT_DPS*robot_geometry
 
 // Stable wall-bias blend (0..1); higher reacts faster but passes more range noise.
 static constexpr double WALL_BLEND=0.25;
+// Rear-sonar heading reference weight (0..1); lower trusts each stopped check less.
+static constexpr double SONAR_HEADING_BLEND=0.5;
 }
 
 // HEADING RATE CONTRIBUTIONS: temporarily off for the angle-only experiment.
@@ -99,24 +97,6 @@ static constexpr double HOLD_YAW_RATE_DAMPING=0;
 // Rate-based coast horizon (s); 0 disables that predictor. Raise to release power
 // earlier when turning toward the target (formerly 0.18).
 static constexpr double HOLD_BRAKE_RESPONSE_S=0;
-}
-
-// NEXT TASK: one rightward tape-coverage speed controller, plus cross-track hold.
-namespace position_driver_config {
-// Forward cross-track speed per mm of drift (1/s); higher corrects drift harder.
-static constexpr double SCAN_CROSS_KP=1;
-// Cross-track error accumulation (1/s^2); higher removes persistent drift faster.
-static constexpr double SCAN_CROSS_KI=0.10;
-// Cross-track integral cap (mm/s); lower limits accumulated forward correction.
-static constexpr double SCAN_CROSS_I_LIMIT_MMPS=10;
-
-// Rightward speed per coverage deficit (mm/s); raise for faster partial-tape
-// approach, still capped by SCAN_SPEED_MMPS. This cannot reverse direction.
-static constexpr double CENTER_KP_MMPS=100;
-// Coverage error accumulation (mm/s per deficit-second); higher adds approach effort.
-static constexpr double CENTER_KI_MMPS=10;
-// Tape speed integral cap (mm/s); lower limits accumulated approach effort.
-static constexpr double CENTER_I_LIMIT_MMPS=15;
 }
 
 // Z LIFT: shared normal positioning; fixed-duty calibration bypasses these gains.
@@ -151,9 +131,6 @@ static constexpr double YAW_AHRS_CORRECTION=0.25;
 static_assert(navigation_config::POSITION_KP>0 && navigation_config::POSITION_KI>=0 &&
     navigation_config::POSITION_I_LIMIT_MMPS>0 && navigation_config::HEADING_KP>0 &&
     navigation_config::HEADING_KI>=0 && navigation_config::HEADING_I_LIMIT_DPS>0 &&
-    position_driver_config::SCAN_CROSS_KP>0 && position_driver_config::SCAN_CROSS_KI>=0 &&
-    position_driver_config::SCAN_CROSS_I_LIMIT_MMPS>0 && position_driver_config::CENTER_KP_MMPS>0 &&
-    position_driver_config::CENTER_KI_MMPS>=0 && position_driver_config::CENTER_I_LIMIT_MMPS>0 &&
     lift_config::POSITION_KP>0 && lift_config::POSITION_KI>=0 && lift_config::POSITION_I_LIMIT_OUTPUT>0,
     "PI gains need KP > 0, KI >= 0 and positive integral contribution limits");
 // ====================== END CONTROLLER GAINS AND FILTERS =====================
@@ -225,15 +202,24 @@ static constexpr double AUTO_MAX_SAMPLE_GAP_S=0.50,AUTO_MAX_CONTROL_STEP_S=0.04;
 static constexpr double ARENA_WIDTH_MM=2000,ARENA_HEIGHT_MM=2000;
 
 
-static constexpr double FRONT_SENSOR_OFFSET_MM=171.6,REAR_SENSOR_OFFSET_MM=173;
-static constexpr double LEFT_SENSOR_OFFSET_MM=60,RIGHT_SENSOR_OFFSET_MM=60;
+// Measured from the geometric XY centre. In the top view: +Y is forward,
+// +X is right. The controller mount frame is +X forward, +Y left instead.
+static constexpr double SONAR_REARWARD_MM=83;
+static constexpr double SONAR_SPACING_MM=172.8;
+static constexpr double IR_REARWARD_MM=113;
+static constexpr double IR_LATERAL_MM=63;
+static_assert(SONAR_SPACING_MM>0 && SONAR_REARWARD_MM>=0 && IR_REARWARD_MM>=0 && IR_LATERAL_MM>=0,
+    "Sensor spacing must be positive and mount distances nonnegative");
+// Navigation order: left IR, rear-left sonar, right IR, rear-right sonar.
+// Each entry is {body forward mm, body left mm, beam CCW deg from forward}.
+// Both sonars point rearward; the IR beams point outward to their own side.
 static constexpr RangeSensorMount RANGE_SENSOR_MOUNTS[4]={
-  {0,LEFT_SENSOR_OFFSET_MM,90},{-REAR_SENSOR_OFFSET_MM,0,180},
-  {0,-RIGHT_SENSOR_OFFSET_MM,-90},{FRONT_SENSOR_OFFSET_MM,0,0}};
+  {-IR_REARWARD_MM,IR_LATERAL_MM,90},{-SONAR_REARWARD_MM,SONAR_SPACING_MM/2,180},
+  {-IR_REARWARD_MM,-IR_LATERAL_MM,-90},{-SONAR_REARWARD_MM,-SONAR_SPACING_MM/2,180}};
 static constexpr int SONAR_COUNT=2;
 // FlexDIO: even channel = trigger (A), odd channel = echo (B).
-// Keep logical order front/rear for the dashboard and wall references.
-static constexpr SonarConfig SONARS[SONAR_COUNT]={{2,3,"Front"},{0,1,"Rear"}};
+// The relocated sonar keeps its existing wiring. No forward-facing sonar remains.
+static constexpr SonarConfig SONARS[SONAR_COUNT]={{2,3,"Rear left"},{0,1,"Rear right"}};
 static constexpr double SONAR_PING_SPACING_S=0.040,SONAR_ECHO_SETTLE_S=0.060;
 static constexpr double SONAR_MIN_RANGE_MM=20,SONAR_MAX_RANGE_MM=4000,SONAR_READING_STALE_S=0.350;
 // Sharp GP2Y0A21YK analog voltage: VMX Analog In 0 left, 1 right.
@@ -264,7 +250,6 @@ static constexpr double CALIBRATION_TRAVEL_TIMEOUT_S=60,CALIBRATION_SETTLE_TIMEO
 static constexpr double FULL_STROKE_COUNTS=3806,TRAVEL_MM=200;
 static constexpr double DEFAULT_HEIGHT_MM=TRAVEL_MM;
 static constexpr bool CALIBRATE_ON_FIRST_AUTONOMOUS=true;
-static constexpr double FRONT_SONAR_CLEAR_HEIGHT_MM=120;
 static constexpr double MM_PER_ENCODER_COUNT=TRAVEL_MM/FULL_STROKE_COUNTS;
 // Normal height gains/filter are in CONTROLLER GAINS AND FILTERS above.
 static constexpr double POSITION_TOLERANCE_MM=1.0,POSITION_SETTLE_S=0.15;
@@ -378,8 +363,8 @@ static constexpr double FINAL_BRAKE_RESPONSE_S=0.18;
 static constexpr double SPEED_MMPS=350,ACCEL_MMPS2=300;
 // TRANSIT HEADING: hysteresis prevents repeated small corrections.
 static constexpr double TRANSIT_HEADING_START_DEG=12,TRANSIT_HEADING_RELEASE_DEG=6;
-// Navigation-only rotation tuning. Teleop retains 90 deg/s; tape retains its
-// separate 20 deg/s default. These values also apply on the final leg.
+// Autonomous rotation tuning, shared by navigation and tape heading correction.
+// Teleop retains its own 90 deg/s setting. These also apply on the final leg.
 static constexpr double MAX_YAW_RATE_DPS=120;
 static constexpr double MAX_YAW_RATE_RADPS=MAX_YAW_RATE_DPS*robot_geometry::PI/180;
 // Optional minimum yaw request. Keep zero to preserve the acceleration ramp.
@@ -399,4 +384,29 @@ static constexpr double WALL_MAX_INNOVATION_MM=100,WALL_MAX_STEP_MM=5;
 static constexpr double WALL_HISTORY_S=0.6,REFERENCE_MIN_COMPONENT=0.95;
 // Three independent observations must agree before ranges steer the driving pose.
 static constexpr double WALL_SAMPLE_SPREAD_MM=20;
+// Rear-pair yaw references are optional, stopped-only, and never gate movement.
+static constexpr bool SONAR_HEADING_ENABLED=true;
+// Reject large gyro/sonar disagreements rather than guessing the correct wall/angle.
+static constexpr double SONAR_HEADING_MAX_DIFFERENCE_DEG=8;
+// Maximum change of the arena heading per stopped reference; no physical turn.
+static constexpr double SONAR_HEADING_MAX_STEP_DEG=2;
+// Ignore small residuals to avoid repeatedly adding sonar noise to the heading.
+static constexpr double SONAR_HEADING_DEADBAND_DEG=0.5;
+// Require near-perpendicular observations for a dependable planar-wall echo.
+static constexpr double SONAR_HEADING_MAX_TILT_DEG=15;
+// Three independent paired angle estimates must agree within this spread.
+static constexpr double SONAR_HEADING_MAX_SPREAD_DEG=1.5;
+// Staggered pings are not simultaneous; allow their normal ~0.1 s separation.
+static constexpr double SONAR_HEADING_MAX_PAIR_SKEW_S=0.15;
+// Narrow the normal sonar range specifically for angle references.
+static constexpr double SONAR_HEADING_MAX_RANGE_MM=1500;
+// Assumed half-width of the documented 15-degree beam, for wall-end clearance.
+static constexpr double SONAR_HEADING_BEAM_HALF_ANGLE_DEG=7.5;
+static_assert(SONAR_HEADING_BLEND>=0 && SONAR_HEADING_BLEND<=1 && SONAR_HEADING_MAX_STEP_DEG>0 &&
+    SONAR_HEADING_DEADBAND_DEG>=0 && SONAR_HEADING_DEADBAND_DEG<SONAR_HEADING_MAX_DIFFERENCE_DEG &&
+    SONAR_HEADING_MAX_TILT_DEG>0 && SONAR_HEADING_MAX_TILT_DEG<45 && SONAR_HEADING_MAX_SPREAD_DEG>0 &&
+    SONAR_HEADING_MAX_PAIR_SKEW_S>0 && SONAR_HEADING_MAX_RANGE_MM>=localization_config::SONAR_MIN_RANGE_MM &&
+    SONAR_HEADING_MAX_RANGE_MM<=localization_config::SONAR_MAX_RANGE_MM &&
+    SONAR_HEADING_BEAM_HALF_ANGLE_DEG>0 && SONAR_HEADING_BEAM_HALF_ANGLE_DEG<45,
+    "Rear-sonar heading reference weights, gates and range must be valid");
 }

@@ -110,9 +110,9 @@ class Hardware {
   studica::Servo manualServo_{servo_config::PWM[0]};
   studica::Servo triangleServo_{servo_config::PWM[1]};
 
-  frc::Ultrasonic frontSonar_{localization_config::SONARS[0].triggerDio,
+  frc::Ultrasonic rearLeftSonar_{localization_config::SONARS[0].triggerDio,
                             localization_config::SONARS[0].echoDio};
-  frc::Ultrasonic rearSonar_{localization_config::SONARS[1].triggerDio,
+  frc::Ultrasonic rearRightSonar_{localization_config::SONARS[1].triggerDio,
                            localization_config::SONARS[1].echoDio};
   frc::AnalogInput leftIr_{localization_config::IR_ANALOG_CHANNEL[0]};
   frc::AnalogInput rightIr_{localization_config::IR_ANALOG_CHANNEL[1]};
@@ -130,11 +130,14 @@ class Localization {
  public:
   explicit Localization(Hardware* hardware);
   void Reset(double x_MM,double y_MM,double headingDeg);
-  void ApplyReference(RobotPose pose,bool resetHeading);
+  void ApplyReference(RobotPose pose,bool resetHeading,double headingCorrection=0);
   void UpdateOdometry(double dtSeconds,double now);
   void SetAutonomousMode(bool autonomous);
-  void CorrectAutonomousPosition(ArenaPoint delta) {
-    if (autonomousMode_) odometry_.CorrectPosition(delta.x,delta.y);
+  void CorrectAutonomousPose(ArenaPoint delta,double headingCorrection) {
+    if (autonomousMode_) {
+      odometry_.CorrectPosition(delta.x,delta.y);
+      odometry_.CorrectHeading(headingCorrection);
+    }
   }
   bool IsHealthy() const { return autonomousMode_?odometry_.Healthy():teleopTelemetry_.Healthy(); }
   const char* OdometryFaultReason() const { return autonomousMode_?odometry_.FaultReason():"Teleop odometry unavailable"; }
@@ -179,7 +182,6 @@ class RobotSubsystem : public frc2::SubsystemBase {
   bool PositionDriverRunning() const;
   void StopPositionDriver(const std::string& status);
   void BeginLiftCalibration(double now,bool automatic);
-  bool FrontSonarClearNow();
   void UpdateLift(double now);
   void UpdateTeleopServos();
   void UpdateTeleopDrive(double dt);
@@ -230,5 +232,4 @@ class RobotSubsystem : public frc2::SubsystemBase {
   double sonarRanges_MM_[localization_config::SONAR_COUNT]={-1,-1};
   double sonarReadTime_[localization_config::SONAR_COUNT]={-1,-1};
   bool sonarRangeValid_[localization_config::SONAR_COUNT]={false,false};
-  bool frontClearAtPing_=false,frontSampleClear_=false;
 };

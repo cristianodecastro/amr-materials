@@ -330,7 +330,7 @@ void FixedCobraRejectsDisconnectedAndInvalidReadings() {
 NavigationInput MvpReference(GoalNavigationRoutine& nav) {
   NavigationInput in; in.driveOutputsZero=true; in.stoppedSince=0;
   in.motion={{950,900,0},0.1,0.02,true,false,false,0};
-  in.rangeMM[0]=190; in.rangeMM[1]=277; in.valid[0]=in.valid[1]=true;
+  in.rangeMM[0]=187; in.rangeMM[1]=367; in.valid[0]=in.valid[1]=true;
   in.stamp[0]=in.stamp[1]=0.1;
   PoseInitialization settings; settings.xMM=0; settings.yMM=0; settings.setHeading=true; settings.headingDeg=0;
   REQUIRE_ARENA(nav.InitializePose(settings)); nav.Update(in);
@@ -375,16 +375,16 @@ void FlexibleInitializationChecks() {
   REQUIRE_ARENA(Near(nav.RequestedPose().x_MM,333) && Near(nav.RequestedPose().y_MM,444));
   REQUIRE_ARENA(Near(nav.RequestedPose().headingRad,-robot_geometry::PI/2));
   in.motion.pose=nav.RequestedPose(); nav.ConfirmReference();
-  // X-only uses the west-facing rear sonar at heading -90; Y stays EXACTLY 444.
+  // X-only uses the west-facing rear-left sonar at heading -90; Y stays EXACTLY 444.
   settings=PoseInitialization{}; settings.xMM=0;
-  in.valid[1]=true; in.rangeMM[1]=127; in.stamp[1]=1;
+  in.valid[1]=true; in.rangeMM[1]=217; in.stamp[1]=1;
   REQUIRE_ARENA(nav.InitializePose(settings)); nav.Update(in);
   REQUIRE_ARENA(nav.NeedsPoseReset() && !nav.NeedsHeadingReset());
   REQUIRE_ARENA(Near(nav.RequestedPose().x_MM,300) && nav.RequestedPose().y_MM==444);
   in.motion.pose=nav.RequestedPose(); nav.ConfirmReference();
   // Symmetric Y-only: south-facing RIGHT IR, preserving X and the gyro frame.
   settings=PoseInitialization{}; settings.yMM=0;
-  in.valid[2]=true; in.rangeMM[2]=340; in.stamp[2]=1;
+  in.valid[2]=true; in.rangeMM[2]=337; in.stamp[2]=1;
   REQUIRE_ARENA(nav.InitializePose(settings)); nav.Update(in);
   REQUIRE_ARENA(nav.NeedsPoseReset() && !nav.NeedsHeadingReset());
   REQUIRE_ARENA(nav.RequestedPose().x_MM==300 && Near(nav.RequestedPose().y_MM,400));
@@ -410,7 +410,7 @@ void FlexibleInitializationChecks() {
   REQUIRE_ARENA(nav.RequestedPose().x_MM==300 && nav.RequestedPose().y_MM==400);
   in.motion.pose=nav.RequestedPose(); nav.ConfirmReference();
   REQUIRE_ARENA(nav.HasReference() && !nav.NeedsHeadingReset());
-  in.valid[1]=true; in.rangeMM[1]=1127; in.stamp[1]=1;
+  in.valid[1]=true; in.rangeMM[1]=1217; in.stamp[1]=1;
   settings.setHeading=false; REQUIRE_ARENA(nav.InitializePose(settings)); nav.Update(in);
   REQUIRE_ARENA(nav.NeedsPoseReset() && !nav.NeedsHeadingReset());
   REQUIRE_ARENA(Near(nav.RequestedPose().x_MM,700) && nav.RequestedPose().y_MM==400); nav.ConfirmReference();
@@ -511,7 +511,7 @@ void TravelWallSupportChecks() {
   GoalNavigationRoutine nav; auto in=MvpReference(nav);
   in.motion.pose={280,450,0};
   for (auto& valid:in.valid) valid=false;
-  in.valid[0]=true; in.rangeMM[0]=190;
+  in.valid[0]=true; in.rangeMM[0]=187;
   REQUIRE_ARENA(nav.StartGoal({250,950,0},in));
   RobotPose control;
   for (int sample=0;sample<3;++sample) {
@@ -528,7 +528,7 @@ void TravelWallSupportChecks() {
   nav.Update(in);
   REQUIRE_ARENA(!nav.NeedsPositionCorrection()); // no global reset while moving
   in.driveOutputsZero=true; in.stoppedSince=in.motion.now;
-  in.rangeMM[0]=190;
+  in.rangeMM[0]=187;
   for (int sample=0;sample<40 && !nav.NeedsPositionCorrection();++sample) {
     in.motion.now+=0.05; in.stamp[0]=in.motion.now; nav.Update(in);
   }
@@ -584,8 +584,10 @@ void HealthFailuresIdentifyTheirActualSource() {
 }
 void RangeCorrectionsUseEachBeamHeadingAndMount() {
   const double degrees[]={0,90,-90,180};
-  const double ranges[][4]={{440,527,1440,1128.4},{640,1327,1240,328.4},
-      {1240,327,640,1328.4},{1440,1127,440,528.4}};
+  // Face-to-wall distances at true (500,700): both rear beams see the same
+  // outer wall at cardinal headings; left/right IRs have a rearward offset too.
+  const double ranges[][4]={{437,617,1437,617},{637,1417,1237,1417},
+      {1237,417,637,417},{1437,1217,437,1217}};
   for (int row=0;row<4;++row) {
     GoalNavigationRoutine nav; auto in=MvpReference(nav);
     const double h=robot_geometry::Radians(degrees[row]);
@@ -604,22 +606,98 @@ void RangeCorrectionsUseEachBeamHeadingAndMount() {
   GoalNavigationRoutine nav; auto in=MvpReference(nav);
   in.motion.pose={500,900,-robot_geometry::PI/2};
   for (auto& valid:in.valid) valid=false;
-  in.valid[0]=true; in.rangeMM[0]=240;
+  in.valid[0]=true; in.rangeMM[0]=237;
   REQUIRE_ARENA(nav.StartGoal({500,1700,-robot_geometry::PI/2},in));
   for (int sample=0;sample<4;++sample) {
     in.motion.now+=0.05; in.stamp[0]=in.motion.now; nav.ObserveDrivingPose(in);
   }
   REQUIRE_ARENA(Near(nav.ControlPose().y_MM,900));
 }
+// Fixed wall observations exercise the two lateral offsets at an oblique angle.
+// No robot motion or dynamics are simulated, and yaw must remain gyro-derived.
+void BothRearSonarsReferenceWithFullObliqueMounts() {
+  const double heading=robot_geometry::Radians(30);
+  for (int sensor:{1,3}) {
+    GoalNavigationRoutine nav; auto in=MvpReference(nav);
+    for (auto& valid:in.valid) valid=false;
+    in.motion.pose={500,700,heading}; in.stoppedSince=in.motion.now;
+    REQUIRE_ARENA(nav.BeginStoppedReference(in,-1,0));
+    // True Y=720; rear faces are 83 mm back, and +/-86.4 mm left/right.
+    // Project BOTH measured coordinates before converting a wall range to Y.
+    const double lateral=sensor==1?86.4:-86.4;
+    in.rangeMM[sensor]=(720-83*std::cos(heading)-lateral*std::sin(heading))/std::cos(heading);
+    in.valid[sensor]=true;
+    for (int packet=0;packet<60 && !nav.NeedsPositionCorrection();++packet) {
+      in.motion.now+=0.02; in.stamp[sensor]=in.motion.now; nav.Update(in);
+      REQUIRE_ARENA(nav.Forward()==0 && nav.Left()==0 && nav.Yaw()==0);
+    }
+    REQUIRE_ARENA(nav.NeedsPositionCorrection());
+    REQUIRE_ARENA(nav.PositionCorrection().x==0 && Near(nav.PositionCorrection().y,20));
+    REQUIRE_ARENA(in.motion.pose.headingRad==heading && in.motion.pose.x_MM==500 && in.motion.pose.y_MM==700);
+  }
+}
+// Fixed sensor packets and neutral outputs; no robot dynamics are modeled.
+void RearSonarYawReferenceIsBoundedAndOptional() {
+  for (int scenario=0;scenario<5;++scenario) {
+    GoalNavigationRoutine nav; auto in=MvpReference(nav);
+    for (auto& valid:in.valid) valid=false;
+    const double gyroHeading=robot_geometry::Radians(scenario==2?12:2);
+    in.motion.pose={500,700,gyroHeading}; in.stoppedSince=in.motion.now;
+    in.valid[1]=true; in.valid[3]=scenario!=1;
+    in.rangeMM[1]=in.rangeMM[3]=617; // same south wall at actual heading zero
+    in.stamp[1]=in.stamp[3]=in.motion.now;
+    REQUIRE_ARENA(nav.BeginStoppedReference(in,-1,0));
+    int rightSamples=0;
+    for (int packet=0;packet<100 && !nav.NeedsPositionCorrection();++packet) {
+      in.motion.now+=0.02;
+      if (packet%5==0) {
+        const int sensor=packet%10==0?1:3;
+        in.stamp[sensor]=in.motion.now-(scenario==4 && sensor==3?localization_config::SONAR_READING_STALE_S+0.01:0);
+        if (sensor==3 && scenario==3) in.rangeMM[3]=617+8*(++rightSamples%2);
+      }
+      nav.Update(in);
+      REQUIRE_ARENA(nav.Forward()==0 && nav.Left()==0 && nav.Yaw()==0);
+      REQUIRE_ARENA(in.motion.pose.headingRad==gyroHeading); // no raw-input mutation
+    }
+    REQUIRE_ARENA(nav.NeedsPositionCorrection());
+    const double expected=scenario==0?navigation_detail::RearHeadingStep(-gyroHeading):0;
+    REQUIRE_ARENA(Near(nav.HeadingCorrectionRad(),expected));
+    REQUIRE_ARENA(nav.PositionCorrection().x==0); // wall tangential coordinate preserved
+    REQUIRE_ARENA(Near(nav.ControlPose().headingRad,gyroHeading+expected));
+    const auto xy=nav.PositionCorrection(); const double pendingHeading=nav.HeadingCorrectionRad();
+    for (int packet=0;packet<3;++packet) {
+      in.motion.now+=0.02; nav.Update(in);
+      REQUIRE_ARENA(nav.HeadingCorrectionRad()==pendingHeading && nav.PositionCorrection().y==xy.y);
+    }
+    nav.ConfirmPositionCorrection();
+    REQUIRE_ARENA(nav.HeadingCorrectionRad()==0);
+    in.motion.now+=0.02; nav.Update(in);
+    REQUIRE_ARENA(nav.Forward()==0 && nav.Left()==0 && nav.Yaw()==0);
+  }
+}
+void HeadingReferenceCannotCreateEncoderMotion() {
+  drive_kinematics::EncoderGyroOdometry odometry;
+  const double counts[3]={100,200,300};
+  const double rawYaw=37,delta=robot_geometry::Radians(2);
+  odometry.Reset({500,700,robot_geometry::Radians(179)},counts,rawYaw);
+  const double oldOffset=odometry.HeadingOffsetRad();
+  odometry.CorrectHeading(delta);
+  REQUIRE_ARENA(Near(odometry.Pose().headingRad,robot_geometry::Radians(-179)));
+  REQUIRE_ARENA(Near(robot_geometry::Wrap(odometry.HeadingOffsetRad()-oldOffset),delta));
+  REQUIRE_ARENA(odometry.Update(counts,rawYaw,0,0.02));
+  REQUIRE_ARENA(Near(odometry.Pose().x_MM,500) && Near(odometry.Pose().y_MM,700));
+  REQUIRE_ARENA(Near(odometry.Pose().headingRad,robot_geometry::Radians(-179)));
+  REQUIRE_ARENA(Near(odometry.ForwardSpeed(),0) && Near(odometry.LeftSpeed(),0));
+}
 void UnusableAndCloseRangesNeverVetoMotion() {
   GoalNavigationRoutine nav; auto in=MvpReference(nav);
   for (auto& valid:in.valid) valid=false;
   REQUIRE_ARENA(nav.StartGoal({750,950,0},in));
   nav.Update(in); REQUIRE_ARENA(nav.IsRunning() && std::hypot(nav.Forward(),nav.Left())>0);
-  // A valid close front echo limits motion toward it; tangent travel remains available.
+  // A close REAR echo must not veto moving forward away from that obstacle.
   in.motion.now+=0.02; in.valid[3]=true; in.rangeMM[3]=25; in.stamp[3]=in.motion.now;
   nav.Update(in);
-  REQUIRE_ARENA(nav.IsRunning() && std::fabs(nav.Forward())<1e-6 && nav.Left()<0);
+  REQUIRE_ARENA(nav.IsRunning() && nav.Forward()>0 && nav.Left()<0);
   REQUIRE_ARENA(nav.PositionCorrection().x==0 && nav.PositionCorrection().y==0);
 }
 void StoppedGoalCorrectionRequiresFreshStationaryRange() {
@@ -630,7 +708,7 @@ void StoppedGoalCorrectionRequiresFreshStationaryRange() {
     double applied=0;
     for (int tick=0;tick<60 && nav.GetState()!=GoalNavigationRoutine::State::Complete;++tick) {
       in.motion.now+=0.02; in.motion.pose={500,700,0};
-      in.valid[0]=keepValid || tick<3; in.rangeMM[0]=448; in.stamp[0]=in.motion.now; nav.Update(in);
+      in.valid[0]=keepValid || tick<3; in.rangeMM[0]=445; in.stamp[0]=in.motion.now; nav.Update(in);
       if (nav.NeedsPositionCorrection()) {
         applied=nav.PositionCorrection().x;
         REQUIRE_ARENA(nav.Forward()==0 && nav.Left()==0 && nav.Yaw()==0);
@@ -669,7 +747,7 @@ void StartUsesAvailableYWithoutWaitingForRearX() {
   NavigationInput in;
   in.driveOutputsZero=true; in.stoppedSince=1;
   in.motion={{1000,950,0},2,0.02,true,false,false,0};
-  in.valid[0]=true; in.rangeMM[0]=240; in.stamp[0]=2; // north wall face Y=1200, left offset 60
+  in.valid[0]=true; in.rangeMM[0]=237; in.stamp[0]=2; // north wall face Y=1200, left IR lateral offset 63
   in.valid[1]=false; // rear sonar has no echo yet
   PoseInitialization settings;
   settings.xMM=0; settings.yMM=1200; settings.setHeading=true; settings.headingDeg=-90;
@@ -678,12 +756,12 @@ void StartUsesAvailableYWithoutWaitingForRearX() {
   REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::ReferenceReady);
   REQUIRE_ARENA(nav.RequestedPose().x_MM==1000 && Near(nav.RequestedPose().y_MM,900));
   REQUIRE_ARENA(Near(nav.RequestedPose().headingRad,-robot_geometry::PI/2));
-  REQUIRE_ARENA(nav.InitializationStatus().find("X kept (rear sonar unavailable)")!=std::string::npos);
+  REQUIRE_ARENA(nav.InitializationStatus().find("X kept (rear-left sonar unavailable)")!=std::string::npos);
   in.motion.pose=nav.RequestedPose(); nav.ConfirmReference();
   REQUIRE_ARENA(nav.HasReference());
   REQUIRE_ARENA(nav.StartGoal({300,900,-robot_geometry::PI/2},in));
   // A later valid rear range assists driving without committing global odometry.
-  in.valid[0]=false; in.valid[1]=true; in.rangeMM[1]=777;
+  in.valid[0]=false; in.valid[1]=true; in.rangeMM[1]=867;
   RobotPose control;
   for (int sample=0;sample<3;++sample) {
     in.motion.now+=0.1; in.stamp[1]=in.motion.now; control=nav.ObserveDrivingPose(in);
@@ -714,15 +792,15 @@ void KnownPlacementRejectsOldPoseAndWrongWallReturns() {
     }
     REQUIRE_ARENA(nav.HasReference());
   };
-  in.valid[0]=true; in.rangeMM[0]=240;
+  in.valid[0]=true; in.rangeMM[0]=237;
   initialize();
   REQUIRE_ARENA(in.motion.pose.x_MM==1000 && Near(in.motion.pose.y_MM,900));
   // Electrically valid returns from the wrong structure cannot change the placement.
-  in.motion.pose={300,400,0}; in.valid[1]=true; in.rangeMM[1]=127; in.rangeMM[0]=400;
+  in.motion.pose={300,400,0}; in.valid[1]=true; in.rangeMM[1]=217; in.rangeMM[0]=400;
   initialize();
   REQUIRE_ARENA(in.motion.pose.x_MM==1000 && in.motion.pose.y_MM==900);
   // Explicit axis skip is retained, independently of the other axis/heading.
-  in.motion.pose={300,400,0}; settings.xMM=-1; in.rangeMM[0]=240;
+  in.motion.pose={300,400,0}; settings.xMM=-1; in.rangeMM[0]=237;
   initialize();
   REQUIRE_ARENA(in.motion.pose.x_MM==300 && Near(in.motion.pose.y_MM,900));
   // Ordinary references never seed the named area's coordinates.
@@ -783,8 +861,8 @@ void ObliqueStoppedReferenceIsNormalOnlyAndNeverRestarts() {
   REQUIRE_ARENA(nav.BeginStoppedReference(in,0,-1));
   in.valid[0]=true;
   // Left ray is 30 deg oblique to the west-wall normal. True X is 520;
-  // the sensor face is 60 mm left of centre. Y is deliberately unobservable.
-  in.rangeMM[0]=520/std::cos(heading)-localization_config::LEFT_SENSOR_OFFSET_MM;
+  // Include both the 63 mm lateral and 113 mm rearward mount offsets; Y remains unobservable.
+  in.rangeMM[0]=520/std::cos(heading)+localization_config::IR_REARWARD_MM*std::tan(heading)-localization_config::IR_LATERAL_MM;
   for (int sample=0;sample<60 && !nav.NeedsPositionCorrection();++sample) {
     in.motion.now+=0.02; in.stamp[0]=in.motion.now; nav.Update(in);
     REQUIRE_ARENA(nav.Forward()==0 && nav.Left()==0 && nav.Yaw()==0);
@@ -802,27 +880,59 @@ void ObliqueStoppedReferenceIsNormalOnlyAndNeverRestarts() {
   REQUIRE_ARENA(nav.Forward()==0 && nav.Left()==0 && nav.Yaw()==0 && nav.PositionCorrection().x==0);
   REQUIRE_ARENA(in.motion.pose.y_MM==700 && in.motion.pose.headingRad==heading);
 }
-void TapeVoltageCrossingLatchesNeutral() {
+// Fixed input packets test controller decisions, without a robot dynamics model.
+void TapeConstantApproachAndSettledHeadingContract() {
   TapeSearchController scan;
   MotionInput motion={{500,1760,-robot_geometry::PI/2},0,0.02,true,false,false,0};
   scan.Start(motion.pose,motion.now);
   LineReading line; line.communicationValid=true;
-  double levels[4]={1,1,1,1};
+  for (int i=0;i<4;++i) line.volts[i]=cobra_config::COBRA_FLOOR_V[i];
+  motion.now+=motion.dt;
+  scan.Update(motion,line,true,motion.now,false);
+  REQUIRE_ARENA(scan.Forward()==0 && scan.Left()==-position_driver_config::SCAN_SPEED_MMPS && scan.Yaw()==0);
+  // Partial coverage must not slow, reverse or add a forward component.
+  line.volts[1]=line.volts[2]=4.998;
+  motion.pose.headingRad+=robot_geometry::Radians(5);
+  motion.now+=motion.dt;
+  scan.Update(motion,line,true,motion.now,false);
+  REQUIRE_ARENA(scan.Forward()==0 && scan.Left()==-position_driver_config::SCAN_SPEED_MMPS && scan.Yaw()<0);
   for (auto& v:line.volts) v=position_driver_config::CENTER_DETECT_MIN_V;
   motion.now+=motion.dt;
-  scan.Update(motion,levels,line,true,motion.now,false);
-  REQUIRE_ARENA(scan.Running() && !scan.Found() && scan.Forward()==0 && scan.Left()==0 && scan.Yaw()==0);
-  // A post-detection dip cannot restart the scan while the chassis coasts.
-  for (auto& v:line.volts) v=position_driver_config::CENTER_HOLD_MIN_V;
-  motion.now+=motion.dt;
-  scan.Update(motion,levels,line,true,motion.now,false);
+  scan.Update(motion,line,true,motion.now,false);
+  REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Settling && !scan.Found());
   REQUIRE_ARENA(scan.Forward()==0 && scan.Left()==0 && scan.Yaw()==0);
-  for (int packet=0;packet<40 && scan.Running();++packet) {
+  // Invalid data after detection stays neutral; it cannot restart the approach.
+  motion.now+=motion.dt;
+  scan.Update(motion,line,false,motion.now,true);
+  REQUIRE_ARENA(scan.Forward()==0 && scan.Left()==0 && scan.Yaw()==0 && !scan.Found());
+  for (int packet=0;packet<30 && scan.GetState()!=TapeSearchController::State::AligningHeading;++packet) {
     motion.now+=motion.dt;
-    scan.Update(motion,levels,line,true,motion.now,true);
-    REQUIRE_ARENA(scan.Forward()==0 && scan.Left()==0 && scan.Yaw()==0);
+    scan.Update(motion,line,true,motion.now,true);
+    REQUIRE_ARENA(scan.Forward()==0 && scan.Left()==0 && !scan.Found());
   }
+  REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::AligningHeading);
+  // A long, unfinished heading adjustment is not a lost-tape verification timeout.
+  for (int packet=0;packet<70;++packet) {
+    motion.now+=motion.dt;
+    scan.Update(motion,line,true,motion.now,false);
+    REQUIRE_ARENA(scan.Running() && !scan.Found() && scan.Yaw()<0 && scan.Forward()==0 && scan.Left()==0);
+  }
+  motion.pose.headingRad=-robot_geometry::PI/2; // supply a measured aligned pose
+  motion.now+=motion.dt;
+  scan.Update(motion,line,true,motion.now,false);
+  REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Settling && scan.Yaw()==0);
+  // Hysteresis can retain detection, but cannot substitute for the final threshold.
+  for (auto& v:line.volts) v=position_driver_config::CENTER_HOLD_MIN_V;
+  for (int packet=0;packet<30;++packet) {
+    motion.now+=motion.dt;
+    scan.Update(motion,line,true,motion.now,true);
+    REQUIRE_ARENA(scan.Running() && !scan.Found() && scan.Forward()==0 && scan.Left()==0 && scan.Yaw()==0);
+  }
+  for (auto& v:line.volts) v=position_driver_config::CENTER_DETECT_MIN_V;
+  motion.now+=motion.dt;
+  scan.Update(motion,line,true,motion.now,true);
   REQUIRE_ARENA(scan.Found() && !scan.Fault());
+  REQUIRE_ARENA(motion.pose.headingRad==-robot_geometry::PI/2 && scan.Forward()==0 && scan.Left()==0 && scan.Yaw()==0);
 }
 void CriticalHeadingRequiresActualSettledTolerance() {
   GoalNavigationRoutine nav; auto in=MvpReference(nav);
@@ -874,11 +984,12 @@ void RunActiveChecks() {
   MvpStartReferenceAndStop(); FlexibleInitializationChecks(); IntermediatePoseToleranceChecks(); ContinuousGoalPoseChecks(); MinimumYawAndStationaryCorrectionChecks();
   ContinuousTransitChecks(); TravelWallSupportChecks();
   BoundedLateSamplesKeepOdometryAndAutoDriveHealthy(); HealthFailuresIdentifyTheirActualSource();
-  RangeCorrectionsUseEachBeamHeadingAndMount(); UnusableAndCloseRangesNeverVetoMotion();
+  RangeCorrectionsUseEachBeamHeadingAndMount(); BothRearSonarsReferenceWithFullObliqueMounts(); UnusableAndCloseRangesNeverVetoMotion();
+  RearSonarYawReferenceIsBoundedAndOptional(); HeadingReferenceCannotCreateEncoderMotion();
   StoppedGoalCorrectionRequiresFreshStationaryRange(); MvpCodeRouteInput(); StartUsesAvailableYWithoutWaitingForRearX();
   KnownPlacementRejectsOldPoseAndWrongWallReturns(); FinalCaptureCommandsNeutralBeforeVelocitySettles();
   ObliqueStoppedReferenceIsNormalOnlyAndNeverRestarts();
-  TapeVoltageCrossingLatchesNeutral();
+  TapeConstantApproachAndSettledHeadingContract();
   CriticalHeadingRequiresActualSettledTolerance();
 }
 }

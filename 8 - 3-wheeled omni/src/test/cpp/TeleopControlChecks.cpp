@@ -313,11 +313,11 @@ static_assert(ServoIndependentPressesAndModeGates(),"Triangle toggles; L1/R1 are
 // test expectations: changing RobotConfig.h must not require editing checks.
 constexpr bool ConfiguredRouteAndDetectionContract() {
   if (!navigation_detail::ValidMission()) return false;
-  const double white[4]={0,0,0,0},tape[4]={0,0,0,1},invalid[4]={0,0,-1,1};
-  return TapeSearchController::DetectedChannel(white,true)==-1 && TapeSearchController::DetectedChannel(tape,false)==-1 &&
-      TapeSearchController::DetectedChannel(invalid,true)==-1 && TapeSearchController::DetectedChannel(tape,true)==3;
+  const double white[4]={0,0,0,0},partial[4]={0,0,0,4.998},invalid[4]={4.998,4.998,-1,4.998};
+  return !TapeSearchController::Centered(white,true) && !TapeSearchController::Centered(partial,true) &&
+      !TapeSearchController::Centered(invalid,true);
 }
-static_assert(ConfiguredRouteAndDetectionContract(),"Code-defined waypoints/route are valid, and only valid normalized black samples detect tape");
+static_assert(ConfiguredRouteAndDetectionContract(),"Code-defined waypoints/route are valid; white, partial and invalid Cobra patterns cannot finish tape approach");
 static_assert(position_driver_config::TAPE_STORAGE_1.stop && position_driver_config::TAPE_STORAGE_1.requireSettledHeading,
     "Tape storage requires the critical heading tolerance on the stopped robot before continuing");
 static_assert(navigation_detail::HeadingWithinTolerance(-robot_geometry::PI/2+0.5*heading_control_config::HEADING_TOLERANCE_RAD,-robot_geometry::PI/2) &&
@@ -359,30 +359,24 @@ constexpr bool TapeCenterAndRetreatGeometry() {
       position_driver_config::CENTER_HOLD_MIN_V,position_driver_config::CENTER_HOLD_MIN_V,
       position_driver_config::CENTER_HOLD_MIN_V};
   const double lost[4]={4.998,4.998,4.998,position_driver_config::CENTER_HOLD_MIN_V-0.01};
-  const double left[4]={0.9,0.9,0,0},right[4]={0,0,0.9,0.9},covered[4]={1,1,1,1};
   if (TapeSearchController::Centered(white,true) || TapeSearchController::Centered(partial,true) ||
       TapeSearchController::Centered(allOnTape,false) || TapeSearchController::Centered(invalid,true) ||
       !TapeSearchController::Centered(allOnTape,true) || !TapeSearchController::Centered(atThreshold,true) ||
       TapeSearchController::Centered(below,true) || TapeSearchController::Centered(retained,true) ||
       !TapeSearchController::RetainsTape(retained,true) || TapeSearchController::RetainsTape(lost,true) ||
-      TapeSearchController::RetainsTape(white,true) || TapeSearchController::RetainsTape(retained,false) ||
-      TapeSearchController::CoverageError(left)!=TapeSearchController::CoverageError(right) ||
-      TapeSearchController::CoverageError(left)<=0 || TapeSearchController::CoverageError(covered)!=0) return false;
+      TapeSearchController::RetainsTape(white,true) || TapeSearchController::RetainsTape(retained,false)) return false;
   // Algebraic frame checks only: no robot dynamics or trajectory simulation.
   const double distance=position_driver_config::BACKWARD_AFTER_TAPE_MM;
   for (double heading:{0.0,-90.0,90.0,180.0}) {
     const RobotPose start={1000,1000,heading*robot_geometry::PI/180};
-    for (double correction:{-30.0,0.0,30.0}) {
-      const double speed=position_driver_config::SCAN_SPEED_MMPS;
-      const auto request=TapeSearchController::RightwardRequest(speed,correction);
-      if (request.y!=-speed || request.x!=correction) return false;
-      const double angle=start.headingRad+robot_geometry::PI/2;
-      const double worldX=std::cos(angle)*request.x-std::sin(angle)*request.y;
-      const double worldY=std::sin(angle)*request.x+std::cos(angle)*request.y;
-      // Independent arena right-vector projection; forward correction cannot
-      // turn a rightward scan into leftward motion at any cardinal heading.
-      if (std::fabs(worldX*std::cos(start.headingRad)+worldY*std::sin(start.headingRad)-speed)>1e-6) return false;
-    }
+    const double speed=position_driver_config::SCAN_SPEED_MMPS;
+    const auto request=TapeSearchController::RightwardRequest(speed);
+    if (request.y!=-speed || request.x!=0) return false;
+    const double angle=start.headingRad+robot_geometry::PI/2;
+    const double worldX=std::cos(angle)*request.x-std::sin(angle)*request.y;
+    const double worldY=std::sin(angle)*request.x+std::cos(angle)*request.y;
+    // The fixed body-right request has the correct arena projection at every heading.
+    if (std::fabs(worldX*std::cos(start.headingRad)+worldY*std::sin(start.headingRad)-speed)>1e-6) return false;
     const auto target=navigation_detail::BackwardGoal(start,distance);
     if (std::fabs(std::hypot(target.x_MM-start.x_MM,target.y_MM-start.y_MM)-distance)>1e-6 ||
         target.headingRad!=start.headingRad) return false;
@@ -454,14 +448,102 @@ constexpr bool RotationFloorIsScopedAndAppliedTwice() {
 }
 static_assert(RotationFloorIsScopedAndAppliedTwice(),"Only Auto rotation-only gets the gentler floor, at vector scaling and the final electrical boundary; neutral/caps still win");
 
-static_assert(!LiftController::FrontSonarClear(false,150,false,false) &&
-              !LiftController::FrontSonarClear(true,118.9,false,false) &&
-              LiftController::FrontSonarClear(true,119,false,false) &&
-              LiftController::FrontSonarClear(true,120,false,false) &&
-              LiftController::FrontSonarClear(false,-1,true,false) &&
-              !LiftController::FrontSonarClear(true,200,true,true) &&
-              !LiftController::FrontSonarClear(true,std::numeric_limits<double>::quiet_NaN(),false,false),
-              "Front sonar needs known Z >=120 minus the 1mm tolerance or the real upper switch; bottom/conflicting switches override");
+// Mounts use body +X forward/+Y left, not the drawing's +Y forward/+X right.
+constexpr bool RearAndSideSensorGeometry() {
+  const auto left=localization_config::RANGE_SENSOR_MOUNTS[0];
+  const auto rearLeft=localization_config::RANGE_SENSOR_MOUNTS[1];
+  const auto right=localization_config::RANGE_SENSOR_MOUNTS[2];
+  const auto rearRight=localization_config::RANGE_SENSOR_MOUNTS[3];
+  return left.mountX_MM==-113 && left.mountY_MM==63 && left.beamAngleDeg==90 &&
+      right.mountX_MM==-113 && right.mountY_MM==-63 && right.beamAngleDeg==-90 &&
+      rearLeft.mountX_MM==-83 && rearLeft.mountY_MM==86.4 && rearLeft.beamAngleDeg==180 &&
+      rearRight.mountX_MM==-83 && rearRight.mountY_MM==-86.4 && rearRight.beamAngleDeg==180 &&
+      rearLeft.mountY_MM-rearRight.mountY_MM==172.8 &&
+      localization_config::SONARS[0].triggerDio==2 && localization_config::SONARS[0].echoDio==3 &&
+      localization_config::SONARS[1].triggerDio==0 && localization_config::SONARS[1].echoDio==1;
+}
+static_assert(RearAndSideSensorGeometry(),"Rear-left/right retain FlexDIO 2-3/0-1 and both offsets; side IRs include their rearward displacement");
+
+// Static observations at the six configured task locations. This checks the
+// production ray/wall functions analytically, without a moving robot model.
+constexpr bool KnownCourtReferenceExamples() {
+  const double halfPi=robot_geometry::PI/2;
+  const RobotPose poses[]={{1000,900,-halfPi},{270,1750,-halfPi},{1700,1700,halfPi},
+      {300,400,0},{1700,400,halfPi},{500,1760,-halfPi}};
+  const double walls[][2]={{0,1200},{0,2000},{2000,2000},{0,0},{2000,0},{0,2000}};
+  // left IR, rear-left sonar, right IR, rear-right sonar; face-to-wall mm.
+  const double expected[][4]={{237,917,837,917},{187,187,1687,187},{1637,217,237,217},
+      {237,317,1637,317},{337,217,1537,217},{177,417,1697,417}};
+  for (int row=0;row<6;++row) {
+    bool observable[2]={false,false};
+    for (int sensor=0;sensor<4;++sensor) {
+      const auto ray=navigation_detail::SensorRay(poses[row],sensor);
+      const auto hit=navigation_detail::KnownWall(ray);
+      if (hit.axis<0 || std::fabs(hit.distance-expected[row][sensor])>1e-6) return false;
+      const bool ir=sensor==0 || sensor==2;
+      const bool usable=hit.distance>=(ir?localization_config::IR_MIN_RANGE_MM:localization_config::SONAR_MIN_RANGE_MM) &&
+          hit.distance<=(ir?localization_config::IR_MAX_RANGE_MM:localization_config::SONAR_MAX_RANGE_MM);
+      if (usable && hit.wall==walls[row][hit.axis]) observable[hit.axis]=true;
+    }
+    if (!observable[0] || !observable[1]) return false;
+  }
+  // Near the centre, north-facing side IR sees beyond its useful range when
+  // its ray misses the finite horizontal wall. It must not invent a reference.
+  const auto outside=navigation_detail::KnownWall(navigation_detail::SensorRay({1500,900,-halfPi},0));
+  return outside.axis==1 && outside.wall==2000 && outside.distance>localization_config::IR_MAX_RANGE_MM;
+}
+static_assert(KnownCourtReferenceExamples(),"Known task poses have X/Y wall views within sensor range; the finite wall must not extend across the court");
+
+constexpr bool ObliqueRearReferenceAndClearanceGeometry() {
+  const double heading=30*robot_geometry::PI/180;
+  for (int sensor:{1,3}) {
+    const auto ray=navigation_detail::SensorRay({500,700,heading},sensor);
+    const auto hit=navigation_detail::KnownWall(ray,navigation_config::STOP_REFERENCE_MIN_COMPONENT);
+    const double lateral=sensor==1?86.4:-86.4;
+    const double measured=(720-83*std::cos(heading)-lateral*std::sin(heading))/std::cos(heading);
+    const double correction=-ray.origin[1]-measured*ray.direction[1];
+    if (hit.axis!=1 || hit.wall!=0 || std::fabs(correction-20)>1e-6) return false;
+    // Moving references deliberately require a more perpendicular beam.
+    if (navigation_detail::KnownWall(ray).axis!=-1) return false;
+  }
+  for (double degrees:{0.0,-90.0,90.0,180.0,30.0}) {
+    const RobotPose pose={500,700,degrees*robot_geometry::PI/180};
+    for (int sensor=0;sensor<4;++sensor) {
+      const auto ray=navigation_detail::SensorRay(pose,sensor);
+      const bool ir=sensor==0 || sensor==2;
+      const double distance=navigation_detail::ProjectedRangeFromCentre(ray,250,pose.x_MM,pose.y_MM);
+      if (std::fabs(distance-(250+(ir?63:83)))>1e-6) return false;
+      const double support=navigation_detail::FootprintSupport(pose.headingRad,ray.direction[0],ray.direction[1]);
+      if (std::fabs(support-200)>1e-6) return false;
+    }
+  }
+  return true;
+}
+static_assert(ObliqueRearReferenceAndClearanceGeometry(),"Both rear lateral offsets affect oblique references; clearance uses the sensor face plus 83/63 mm, at every heading");
+
+constexpr bool RearWallHeadingSignsAndLimits() {
+  const double pi=robot_geometry::PI,spacing=localization_config::SONAR_SPACING_MM;
+  for (int axis=0;axis<2;++axis) for (int side:{-1,1}) {
+    const double normal=axis==0?(side<0?-pi/2:pi/2):(side<0?0:pi);
+    for (double degrees:{-10.0,-3.0,0.0,3.0,10.0}) {
+      const double angle=degrees*pi/180;
+      const double estimate=navigation_detail::RearWallHeading(600,600+spacing*std::tan(angle),axis,side);
+      if (std::fabs(std::sin(estimate-normal-angle))>1e-9 || std::cos(estimate-normal-angle)<0) return false;
+      // Common stand-off/depth changes cannot create an angle difference.
+      const double farther=navigation_detail::RearWallHeading(1000,1000+spacing*std::tan(angle),axis,side);
+      if (std::fabs(estimate-farther)>1e-9) return false;
+    }
+  }
+  const double maxError=navigation_config::SONAR_HEADING_MAX_DIFFERENCE_DEG*pi/180;
+  const double limit=navigation_config::SONAR_HEADING_MAX_STEP_DEG*pi/180;
+  return navigation_detail::RearHeadingStep(0)==0 &&
+      navigation_detail::RearHeadingStep(0.5*navigation_config::SONAR_HEADING_DEADBAND_DEG*pi/180)==0 &&
+      navigation_detail::RearHeadingStep(maxError+pi/180)==0 &&
+      std::fabs(navigation_detail::RearHeadingStep(maxError))<=limit &&
+      std::fabs(navigation_detail::RearHeadingStep(-maxError))<=limit &&
+      navigation_detail::RearHeadingStep(maxError)>=0 && navigation_detail::RearHeadingStep(-maxError)<=0;
+}
+static_assert(RearWallHeadingSignsAndLimits(),"Rear range difference has correct CCW sign against all walls, handles +/-180, ignores common range and obeys bounded correction/deadband");
 
 static_assert(GoalNavigationRoutine::StationaryForReference(true,0,0,0) &&
               !GoalNavigationRoutine::StationaryForReference(false,0,0,0) &&

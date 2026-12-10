@@ -8,6 +8,58 @@
 #include "RobotConfig.h"
 
 namespace navigation_detail {
+struct RangeRay { double origin[2],direction[2]; };
+// Shared by initialization, moving assistance and stopped referencing. Keep the
+// exact production geometry available to compile-time checks; no motion model.
+constexpr RangeRay SensorRay(const RobotPose& pose,int sensor) {
+  const auto mount=localization_config::RANGE_SENSOR_MOUNTS[sensor];
+  // Trigonometric projection is periodic: wrapping the angle is unnecessary.
+  const double angle=pose.headingRad+robot_geometry::PI/2,co=std::cos(angle),si=std::sin(angle);
+  const double beam=angle+mount.beamAngleDeg*robot_geometry::PI/180;
+  return {{pose.x_MM+co*mount.mountX_MM-si*mount.mountY_MM,pose.y_MM+si*mount.mountX_MM+co*mount.mountY_MM},
+      {std::cos(beam),std::sin(beam)}};
+}
+struct WallHit { int axis=-1; double wall=0,distance=1e9; };
+constexpr WallHit KnownWall(const RangeRay& ray,double minComponent=navigation_config::REFERENCE_MIN_COMPONENT) {
+  struct Face { int axis; double coordinate,low,high; };
+  const Face faces[]={
+      {0,0,0,localization_config::ARENA_HEIGHT_MM},
+      {0,localization_config::ARENA_WIDTH_MM,0,localization_config::ARENA_HEIGHT_MM},
+      {1,0,0,localization_config::ARENA_WIDTH_MM},
+      {1,localization_config::ARENA_HEIGHT_MM,0,localization_config::ARENA_WIDTH_MM},
+      {1,arena_config::HORIZONTAL_WALL_SOUTH_Y_MM,arena_config::HORIZONTAL_WALL_MIN_X_MM,arena_config::HORIZONTAL_WALL_MAX_X_MM},
+      {1,arena_config::HORIZONTAL_WALL_NORTH_Y_MM,arena_config::HORIZONTAL_WALL_MIN_X_MM,arena_config::HORIZONTAL_WALL_MAX_X_MM}};
+  WallHit result;
+  for (int i=0;i<(arena_config::HORIZONTAL_WALL_REFERENCE_ENABLED?6:4);++i) {
+    const auto face=faces[i];
+    if (std::fabs(ray.direction[face.axis])<minComponent) continue;
+    const double distance=(face.coordinate-ray.origin[face.axis])/ray.direction[face.axis];
+    const int other=1-face.axis;
+    const double hit=ray.origin[other]+distance*ray.direction[other];
+    if (distance>0 && distance<result.distance && hit>=face.low && hit<=face.high)
+      result={face.axis,face.coordinate,distance};
+  }
+  return result;
+}
+constexpr double ProjectedRangeFromCentre(const RangeRay& ray,double range,double centreX,double centreY) {
+  return (ray.origin[0]+range*ray.direction[0]-centreX)*ray.direction[0]+
+      (ray.origin[1]+range*ray.direction[1]-centreY)*ray.direction[1];
+}
+// Parallel, equally rearward sonar mounts: right-minus-left is positive CCW
+// from the inward normal of the wall. Absolute direction comes from that wall.
+constexpr double RearWallHeading(double leftRange,double rightRange,int axis,double rearDirection) {
+  const double normal=axis==0?(rearDirection<0?-robot_geometry::PI/2:robot_geometry::PI/2):
+      (rearDirection<0?0:robot_geometry::PI);
+  const double angle=normal+std::atan2(rightRange-leftRange,localization_config::SONAR_SPACING_MM);
+  return angle>robot_geometry::PI?angle-2*robot_geometry::PI:angle;
+}
+constexpr double RearHeadingStep(double innovationRad) {
+  const double errorDeg=innovationRad*180/robot_geometry::PI;
+  if (!std::isfinite(errorDeg) || std::fabs(errorDeg)<=navigation_config::SONAR_HEADING_DEADBAND_DEG ||
+      std::fabs(errorDeg)>navigation_config::SONAR_HEADING_MAX_DIFFERENCE_DEG) return 0;
+  return std::max(-navigation_config::SONAR_HEADING_MAX_STEP_DEG,
+      std::min(navigation_config::SONAR_HEADING_MAX_STEP_DEG,errorDeg*navigation_config::SONAR_HEADING_BLEND))*robot_geometry::PI/180;
+}
 constexpr RobotPose BackwardGoal(const RobotPose& pose,double distanceMM) {
   // Arena 0 points north, positive yaw turns west.
   return {pose.x_MM+distanceMM*std::sin(pose.headingRad),
@@ -73,7 +125,7 @@ class HeadingMotionControl {
 struct NavigationInput {
   MotionInput motion;
   double forwardMMps=0,leftMMps=0;
-  // left IR, rear sonar, right IR, front sonar (same order as sensor mounts).
+  // Left IR, rear-left sonar, right IR, rear-right sonar (sensor-mount order).
   double rangeMM[4]={-1,-1,-1,-1},stamp[4]={-1,-1,-1,-1};
   bool valid[4]={false,false,false,false};
   bool driveOutputsZero=false; // producer must supply observed hardware state
@@ -122,7 +174,7 @@ class GoalNavigationRoutine {
   bool StartHeadingAlignment(double headingRad,const NavigationInput& in);
   bool BeginStoppedReference(const NavigationInput& in,double wallXMM,double wallYMM);
   bool NeedsPositionCorrection() const { return state_==State::CorrectionReady; }
-  void ConfirmPositionCorrection(); // called only after localization committed XY
+  void ConfirmPositionCorrection(); // called only after localization committed XY and optional yaw
   void Update(const NavigationInput& in);
   RobotPose ObserveDrivingPose(const NavigationInput& in); // range support only; never commits odometry
   static bool StationaryForReference(const NavigationInput& in);
@@ -147,6 +199,8 @@ class GoalNavigationRoutine {
   const std::string& InitializationStatus() const { return initializationStatus_; }
   const std::string& WallSupportStatus() const { return wallStatus_; }
   ArenaPoint PositionCorrection() const { return positionCorrection_; }
+  double HeadingCorrectionRad() const { return headingCorrectionRad_; }
+  const std::string& SonarHeadingStatus() const { return sonarHeadingStatus_; }
   const RobotPose& ControlPose() const { return controlPose_; }
   double Forward() const { return forward_; }
   double Left() const { return left_; }
@@ -166,7 +220,8 @@ class GoalNavigationRoutine {
   bool CollectStoppedRanges(const NavigationInput& in,double wallXMM,double wallYMM);
   bool PendingStoppedRanges(const NavigationInput& in,double wallXMM,double wallYMM) const;
   ArenaPoint ReferenceStopped(const NavigationInput& in,double wallXMM,double wallYMM,double since);
-  bool StableWallBias(const NavigationInput& in,int axis,double& value,double wall=-1,double since=-1) const;
+  bool StableWallBias(const NavigationInput& in,int axis,double& value,double wall=-1,double since=-1,double headingDelta=0) const;
+  void ReferenceRearHeading(const NavigationInput& in,double wallXMM,double wallYMM,double since);
   void LimitClearance(const NavigationInput& in);
   RobotPose SamplePose(double stamp) const;
   State state_=State::Unreferenced;
@@ -188,7 +243,7 @@ class GoalNavigationRoutine {
   struct PoseSample { double time; RobotPose pose; };
   std::vector<PoseSample> history_;
   struct RangeWindow {
-    double offset[3]={},stamp[3]={},wall[3]={};
+    double offset[3]={},range[3]={},stamp[3]={},wall[3]={};
     int axis[3]={-1,-1,-1};
     unsigned count=0,next=0;
   };
@@ -196,6 +251,8 @@ class GoalNavigationRoutine {
   double consumedStamp_[4]={-1,-1,-1,-1};
   double rangeOffset_[2]={0,0},goalWall_[2]={-1,-1};
   ArenaPoint positionCorrection_={0,0};
+  double headingCorrectionRad_=0;
+  std::string sonarHeadingStatus_="Waiting for a stopped wall reference";
   bool initialRequested_[2]={false,false};
   double initialWall_[2]={0,0},initialHeading_=0,initialReferenceSince_=-1;
   bool initialHeadingPending_=false,poseResetPending_=false,initialUseArea_=false,initialSeedPosition_=false;
@@ -208,29 +265,22 @@ class GoalNavigationRoutine {
 };
 
 
-// Operator-started body-right search and calibrated centring after the route.
+// Operator-started constant-speed body-right search with shared heading control.
 class TapeSearchController {
  public:
+  enum class State { Idle, Approaching, AligningHeading, Settling, Complete, Aborted, Fault };
   void Start(const RobotPose& pose,double now);
-  void Update(const MotionInput& motion,const double (&blackLevel)[4],const LineReading& line,bool valid,double stamp,bool stationary);
+  void Update(const MotionInput& motion,const LineReading& line,bool valid,double stamp,bool stationary);
   void Abort();
-  bool Running() const { return running_; }
-  bool Found() const { return found_; }
-  bool Fault() const { return fault_; }
+  State GetState() const { return state_; }
+  bool Running() const { return state_==State::Approaching || state_==State::AligningHeading || state_==State::Settling; }
+  bool Found() const { return state_==State::Complete; }
+  bool Fault() const { return state_==State::Fault; }
   double Forward() const { return forward_; }
   double Left() const { return left_; }
   double Yaw() const { return yaw_; }
   double TravelMM() const { return travel_; }
   const std::string& Status() const { return status_; }
-  static constexpr int DetectedChannel(const double (&level)[4],bool valid) {
-    if (!valid) return -1;
-    for (int i=0;i<4;++i) {
-      if (!(level[i]>=0 && level[i]<=1)) return -1;
-    }
-    for (int i=0;i<4;++i)
-      if ((position_driver_config::TAPE_CHANNEL_MASK&(1u<<i)) && level[i]>=position_driver_config::TAPE_BLACK_LEVEL) return i;
-    return -1;
-  }
   static constexpr bool AboveThreshold(const double (&volts)[4],double minimum,bool valid) {
     if (!valid) return false;
     for (int i=0;i<4;++i) {
@@ -245,25 +295,17 @@ class TapeSearchController {
   static constexpr bool RetainsTape(const double (&volts)[4],bool valid) {
     return AboveThreshold(volts,position_driver_config::CENTER_HOLD_MIN_V,valid);
   }
-  static constexpr double CoverageError(const double (&levels)[4]) {
-    double weakest=1;
-    for (double level:levels) {
-      if (!(level>=0 && level<=1)) return 0;
-      weakest=std::min(weakest,level);
-    }
-    return 1-weakest; // positive deficit changes speed, never scan direction
-  }
-  static constexpr ArenaPoint RightwardRequest(double speed,double forwardCorrection) {
-    // These are ROBOT components: +forward, +left. No arena heading is involved.
-    return {forwardCorrection,-std::max(0.0,speed)};
+  static constexpr ArenaPoint RightwardRequest(double speed) {
+    // ROBOT components: +forward, +left. Right is negative left at every heading.
+    return {0,-std::max(0.0,speed)};
   }
  private:
   void Fail(const std::string& reason);
   RobotPose startPose_{0,0,0};
   HeadingMotionControl heading_;
-  IntegralCorrection centerIntegral_,crossIntegral_;
+  StoppedPoseWindow stoppedPose_;
+  State state_=State::Idle;
   double started_=0,activeTime_=0,travel_=0,forward_=0,left_=0,yaw_=0;
   double centeredSince_=-1,verifySince_=-1;
-  bool running_=false,found_=false,fault_=false,tapeLatched_=false;
   std::string status_="Not started";
 };

@@ -116,7 +116,7 @@ void RobotSubsystem::Periodic() {
     } else {
       hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
       if (liftCalibration_.Running() || autoLiftStartupActive_)
-        routineNotice_="First Autonomous: calibrating lift and raising above front sonar";
+        routineNotice_="First Autonomous: calibrating lift";
     }
   } else {
     if (autonomousSession_) StopAll();
@@ -167,8 +167,7 @@ void RobotSubsystem::UpdateLift(double now) {
   if (stop) liftAutoStop_.SetBoolean(false);
   if (calibrate) liftCalibrate_.SetBoolean(false);
   if (go) liftGoHeight_.SetBoolean(false);
-  const bool sequenceOwnsLift=positionStage_==PositionStage::Lowering || positionStage_==PositionStage::PreparingTape ||
-      positionStage_==PositionStage::AlignTapeHeading;
+  const bool sequenceOwnsLift=positionStage_==PositionStage::Lowering;
   if (sequenceOwnsLift && (stop || go || up || down))
     StopPositionDriver("Position sequence cancelled by manipulator command");
   if (!allowed || stop || (up && down) || (calibrate && (up || down || go))) {
@@ -193,7 +192,7 @@ void RobotSubsystem::UpdateLift(double now) {
     if (!liftCalibration_.Complete()) {
       autoLiftStartupActive_=false;
       liftNotice_="Automatic calibration did not complete; press Calibrate lift to retry";
-    } else if (FrontSonarClearNow()) {
+    } else {
       autoLiftInitialized_=true; autoLiftStartupActive_=false;
       routineNotice_.clear();
     }
@@ -255,8 +254,11 @@ NavigationInput RobotSubsystem::NavigationSample(double now,double dt,bool refer
   else if (!odometry) in.healthIssue=std::string("Odometry: ")+localization_.OdometryFaultReason();
   in.rangeMM[0]=irReading_[0].distanceMM; in.valid[0]=irReading_[0].valid; in.stamp[0]=lastSensorTime_;
   in.rangeMM[2]=irReading_[1].distanceMM; in.valid[2]=irReading_[1].valid; in.stamp[2]=lastSensorTime_;
-  in.rangeMM[1]=sonarRanges_MM_[1]; in.valid[1]=sonarRangeValid_[1]; in.stamp[1]=sonarReadTime_[1];
-  in.rangeMM[3]=sonarRanges_MM_[0]; in.valid[3]=sonarRangeValid_[0] && frontSampleClear_ && FrontSonarClearNow(); in.stamp[3]=sonarReadTime_[0];
+  // Navigation alternates IR/sonar: left IR, rear-left, right IR, rear-right.
+  for (int i=0;i<localization_config::SONAR_COUNT;++i) {
+    const int sensor=2*i+1;
+    in.rangeMM[sensor]=sonarRanges_MM_[i]; in.valid[sensor]=sonarRangeValid_[i]; in.stamp[sensor]=sonarReadTime_[i];
+  }
   return in;
 }
 void RobotSubsystem::UpdateNavigation(double now,double dt,bool reference) {
@@ -286,11 +288,11 @@ void RobotSubsystem::UpdateNavigation(double now,double dt,bool reference) {
     // This transaction is entirely neutral. Only after localization commits
     // the delta may the route scheduler release a new movement on a later tick.
     hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
-    localization_.CorrectAutonomousPosition(navigation_.PositionCorrection());
+    localization_.CorrectAutonomousPose(navigation_.PositionCorrection(),navigation_.HeadingCorrectionRad());
     navigation_.ConfirmPositionCorrection();
   }
   if (navigation_.NeedsPoseReset()) {
-    localization_.ApplyReference(navigation_.RequestedPose(),navigation_.NeedsHeadingReset());
+    localization_.ApplyReference(navigation_.RequestedPose(),navigation_.NeedsHeadingReset(),navigation_.HeadingCorrectionRad());
     navigation_.ConfirmReference();
   }
   const bool drive=navigation_.GetState()==GoalNavigationRoutine::State::Driving ||
@@ -347,20 +349,14 @@ void RobotSubsystem::UpdateSonarPoll(double now) {
     const double range=hardware_.GetSonarRangeMM(i);
     // Range belongs to the ping pose, not the later counter-read pose.
     sonarReadTime_[i]=sonarPingTime_;
-    if (i==0) frontSampleClear_=frontClearAtPing_ && FrontSonarClearNow();
     sonarRangeValid_[i]=hardware_.IsSonarRangeValid(i) && std::isfinite(range) &&
         range>=localization_config::SONAR_MIN_RANGE_MM && range<=localization_config::SONAR_MAX_RANGE_MM;
     sonarRanges_MM_[i]=sonarRangeValid_[i]?range:-1;
     nextSonarIndex_=(i+1)%localization_config::SONAR_COUNT;
     sonarAwaitingEcho_=false; lastSonarPingTime_=now;
   } else if (now-lastSonarPingTime_>=localization_config::SONAR_PING_SPACING_S) {
-    if (nextSonarIndex_==0) frontClearAtPing_=FrontSonarClearNow();
     hardware_.PingSonar(nextSonarIndex_); sonarPingTime_=now; sonarAwaitingEcho_=true;
   }
-}
-bool RobotSubsystem::FrontSonarClearNow() {
-  return LiftController::FrontSonarClear(lift_.HasLowerReference(),lift_.HeightMM(hardware_.GetLiftEncoderRaw()),
-      hardware_.LiftUpperPressed(),hardware_.LiftLowerPressed());
 }
 void RobotSubsystem::BeginLiftCalibration(double now,bool automatic) {
   StopAutonomousLift();
@@ -421,8 +417,7 @@ void RobotSubsystem::InitializeSensingDashboard() {
     }).WithPosition(i*3,0).WithSize(2,1);
     tab.AddBoolean(name+" valid",[this,i] { return sonarRangeValid_[i]; }).WithPosition(i*3+2,0).WithSize(1,1);
   }
-  tab.AddBoolean("Front ref clear",[this] { return FrontSonarClearNow(); }).WithPosition(6,0).WithSize(1,1);
-  tab.AddBoolean("Cobra ready",[this] { return cobraCheck_.Ready() && line_.communicationValid; }).WithPosition(7,0).WithSize(1,1);
+  tab.AddBoolean("Cobra ready",[this] { return cobraCheck_.Ready() && line_.communicationValid; }).WithPosition(6,0).WithSize(2,1);
   for (int i=0;i<localization_config::IR_COUNT;++i) {
     const std::string name=i==0?"Left IR":"Right IR";
     tab.AddString(name+" mm",[this,i] {
@@ -445,7 +440,9 @@ void RobotSubsystem::InitializeSensingDashboard() {
     }).WithPosition(i*2,2).WithSize(2,1);
   }
   tab.AddString("Line alignment",[this] { return tapeSearch_.Status(); })
-      .WithPosition(0,3).WithSize(8,1);
+      .WithPosition(0,3).WithSize(5,1);
+  tab.AddString("Rear wall yaw (last)",[this] { return navigation_.SonarHeadingStatus(); })
+      .WithPosition(5,3).WithSize(3,1);
 }
 void RobotSubsystem::InitializeNavigationDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Navigation");
@@ -487,9 +484,9 @@ void RobotSubsystem::InitializeNavigationDashboard() {
         " Y="+(start.wallYMM>=0?DisplayWallInput(start.wallYMM):"keep")+
         " H="+(position_driver_config::SET_INITIAL_HEADING?DisplayWallInput(start.headingDeg):"keep");
   }).WithPosition(5,2).WithSize(3,1);
-  tab.AddString("Navigation P8-r63",[this] {
+  tab.AddString("Navigation P8-r66",[this] {
     if (hardware_.HasDriveFault()) return hardware_.GetDriveStatus();
-    if (autoLiftStartupActive_) return std::string("First Auto: calibrating lift / raising to clear sonar");
+    if (autoLiftStartupActive_) return std::string("First Auto: calibrating lift");
     if (!routineNotice_.empty()) return routineNotice_;
     if (PositionDriverRunning() || positionStage_==PositionStage::Complete || positionStage_==PositionStage::Stopped)
       return positionStatus_;
@@ -508,8 +505,7 @@ bool RobotSubsystem::PositionDriverRunning() const {
   return positionStage_>=PositionStage::WaitingLift && positionStage_<=PositionStage::Lowering;
 }
 void RobotSubsystem::StopPositionDriver(const std::string& status) {
-  if (positionStage_==PositionStage::Lowering || positionStage_==PositionStage::PreparingTape ||
-      positionStage_==PositionStage::AlignTapeHeading) StopAutonomousLift();
+  if (positionStage_==PositionStage::Lowering) StopAutonomousLift();
   tapeSearch_.Abort(); positionStage_=PositionStage::Stopped; positionStatus_=status; routineNotice_.clear();
   if (navigation_.IsRunning()) navigation_.Abort();
   hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
@@ -532,11 +528,6 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
     routineNotice_.clear();
     if (positionStage_==PositionStage::AwaitingTask) {
       if (!lift_.HasLowerReference()) { StopPositionDriver("Calibrate lift before the tape/lowering task"); return; }
-      const double height=lift_.HeightMM(hardware_.GetLiftEncoderRaw());
-      if (height<lift_config::FRONT_SONAR_CLEAR_HEIGHT_MM-lift_config::POSITION_TOLERANCE_MM &&
-          !SetLiftTargetMM(lift_config::FRONT_SONAR_CLEAR_HEIGHT_MM)) {
-        StopPositionDriver(liftNotice_); return;
-      }
       enter(PositionStage::PreparingTape,"Next task: preparing tape centring");
     } else if (!PositionDriverRunning()) routineNotice_="Press Run to initialize and reach the tape approach first";
   }
@@ -546,8 +537,7 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
   }
   if (positionStage_==PositionStage::PreparingTape) {
     hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
-    if (lift_.HeightMM(hardware_.GetLiftEncoderRaw())<lift_config::FRONT_SONAR_CLEAR_HEIGHT_MM-lift_config::POSITION_TOLERANCE_MM ||
-        !GoalNavigationRoutine::StationaryForReference(NavigationSample(now,dt))) return;
+    if (!GoalNavigationRoutine::StationaryForReference(NavigationSample(now,dt))) return;
     const auto& goal=position_driver_config::ROUTE[activePosition_];
     if (!navigation_.StartHeadingAlignment(robot_geometry::Radians(goal.headingDeg),NavigationSample(now,dt))) {
       StopPositionDriver(navigation_.Status()); return;
@@ -562,7 +552,7 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
       StopPositionDriver(navigation_.Status()); return;
     }
     if (navigation_.GetState()!=GoalNavigationRoutine::State::Complete) return;
-    auto scanPose=navigation_.ObserveDrivingPose(NavigationSample(now,dt));
+    auto scanPose=localization_.GetPose();
     // Set the CONTROL TARGET to the code-defined heading, not a measured
     // coast error. This never resets/overwrites the gyro or odometry angle.
     scanPose.headingRad=robot_geometry::Radians(position_driver_config::ROUTE[activePosition_].headingDeg);
@@ -624,9 +614,8 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
   }
   if (positionStage_==PositionStage::Scan) {
     auto in=NavigationSample(now,dt);
-    in.motion.pose=navigation_.ObserveDrivingPose(in);
-    double levels[4]; for (int i=0;i<4;++i) levels[i]=cobraCheck_.BlackLevel(i);
-    tapeSearch_.Update(in.motion,levels,line_,line_.communicationValid && cobraCheck_.Ready() && cobraCheck_.VoltagesValid(),lastCobraTime_,
+    // Raw odometry supports the stopped-pose check; no moving wall-bias updates.
+    tapeSearch_.Update(in.motion,line_,line_.communicationValid && cobraCheck_.Ready() && cobraCheck_.VoltagesValid(),lastCobraTime_,
         GoalNavigationRoutine::StationaryForReference(in));
     positionStatus_=tapeSearch_.Status();
     if (tapeSearch_.Fault()) { StopPositionDriver(positionStatus_); return; }

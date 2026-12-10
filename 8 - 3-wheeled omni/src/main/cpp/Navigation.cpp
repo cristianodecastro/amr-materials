@@ -27,34 +27,8 @@ bool UsableRange(const NavigationInput& in,int sensor) {
       range>=(ir?localization_config::IR_MIN_RANGE_MM:localization_config::SONAR_MIN_RANGE_MM) &&
       range<=(ir?localization_config::IR_MAX_RANGE_MM:localization_config::SONAR_MAX_RANGE_MM);
 }
-struct RangeRay { double origin[2],direction[2]; };
-RangeRay SensorRay(const RobotPose& pose,int sensor) {
-  const auto mount=localization_config::RANGE_SENSOR_MOUNTS[sensor];
-  const double angle=robot_geometry::ArenaAngle(pose.headingRad),co=std::cos(angle),si=std::sin(angle);
-  const double beam=angle+robot_geometry::Radians(mount.beamAngleDeg);
-  return {{pose.x_MM+co*mount.mountX_MM-si*mount.mountY_MM,pose.y_MM+si*mount.mountX_MM+co*mount.mountY_MM},
-      {std::cos(beam),std::sin(beam)}};
-}
-struct WallHit { int axis=-1; double wall=0,distance=1e9; };
-WallHit KnownWall(const RangeRay& ray,double minComponent=navigation_config::REFERENCE_MIN_COMPONENT) {
-  WallHit result;
-  const auto consider=[&](int axis,double coordinate,double low,double high) {
-    if (std::fabs(ray.direction[axis])<minComponent) return;
-    const double distance=(coordinate-ray.origin[axis])/ray.direction[axis];
-    const int other=1-axis;
-    const double hit=ray.origin[other]+distance*ray.direction[other];
-    if (distance>0 && distance<result.distance && hit>=low && hit<=high) result={axis,coordinate,distance};
-  };
-  consider(0,0,0,localization_config::ARENA_HEIGHT_MM);
-  consider(0,localization_config::ARENA_WIDTH_MM,0,localization_config::ARENA_HEIGHT_MM);
-  consider(1,0,0,localization_config::ARENA_WIDTH_MM);
-  consider(1,localization_config::ARENA_HEIGHT_MM,0,localization_config::ARENA_WIDTH_MM);
-  if (arena_config::HORIZONTAL_WALL_REFERENCE_ENABLED) {
-    consider(1,arena_config::HORIZONTAL_WALL_SOUTH_Y_MM,arena_config::HORIZONTAL_WALL_MIN_X_MM,arena_config::HORIZONTAL_WALL_MAX_X_MM);
-    consider(1,arena_config::HORIZONTAL_WALL_NORTH_Y_MM,arena_config::HORIZONTAL_WALL_MIN_X_MM,arena_config::HORIZONTAL_WALL_MAX_X_MM);
-  }
-  return result;
-}
+using navigation_detail::SensorRay;
+using navigation_detail::KnownWall;
 double Median3(const double (&values)[3]) {
   return values[0]+values[1]+values[2]-std::min(values[0],std::min(values[1],values[2]))-
       std::max(values[0],std::max(values[1],values[2]));
@@ -74,11 +48,12 @@ double KnownClearance(const RobotPose& pose) {
 }
 }
 void GoalNavigationRoutine::Enter() { *this=GoalNavigationRoutine{}; }
-void GoalNavigationRoutine::Abort() { Stop(); ResetIntegrals(); positionCorrection_={0,0}; poseResetPending_=false; state_=State::Aborted; status_="Stopped"; }
-void GoalNavigationRoutine::Fail(const std::string& message) { Stop(); ResetIntegrals(); positionCorrection_={0,0}; poseResetPending_=false; state_=State::Fault; status_=message; }
+void GoalNavigationRoutine::Abort() { Stop(); ResetIntegrals(); positionCorrection_={0,0}; headingCorrectionRad_=0; poseResetPending_=false; state_=State::Aborted; status_="Stopped"; }
+void GoalNavigationRoutine::Fail(const std::string& message) { Stop(); ResetIntegrals(); positionCorrection_={0,0}; headingCorrectionRad_=0; poseResetPending_=false; state_=State::Fault; status_=message; }
 bool GoalNavigationRoutine::InitializePose(const PoseInitialization& settings) {
   if (IsRunning() && state_!=State::Reference && state_!=State::ReferenceReady) return false;
   Stop(); ResetIntegrals(); positionCorrection_={0,0}; referenced_=false; state_=State::Unreferenced;
+  headingCorrectionRad_=0; sonarHeadingStatus_="Waiting for a stopped wall reference";
   poseResetPending_=false; initialHeadingPending_=false;
   initialReferenceSince_=-1;
   captureSince_=-1; stoppedPose_.Reset();
@@ -107,6 +82,7 @@ bool GoalNavigationRoutine::InitializePose(const PoseInitialization& settings) {
 void GoalNavigationRoutine::ConfirmReference() {
   if (!NeedsPoseReset()) return;
   controlPose_=requestedPose_; poseResetPending_=false; initialHeadingPending_=false;
+  headingCorrectionRad_=0;
   if (state_!=State::ReferenceReady) return;
   referenced_=true; state_=State::Ready; status_="Ready: "+initializationStatus_;
 }
@@ -143,7 +119,7 @@ bool GoalNavigationRoutine::StartGoal(RobotPose goal,const NavigationInput& in,c
   remaining_=0; auto previous=start;
   for (auto p:route_) { remaining_+=std::hypot(p.x_MM-previous.x_MM,p.y_MM-previous.y_MM); previous=p; }
   heading_.Reset(); ResetIntegrals(); Stop(); state_=State::Driving;
-  history_.clear(); positionCorrection_={0,0};
+  history_.clear(); positionCorrection_={0,0}; headingCorrectionRad_=0;
   controlPose_=start;
   for (auto& window:ranges_) window=RangeWindow{};
   for (auto& stamp:consumedStamp_) stamp=-1;
@@ -153,6 +129,7 @@ bool GoalNavigationRoutine::StartGoal(RobotPose goal,const NavigationInput& in,c
 void GoalNavigationRoutine::BeginHeadingCheck() {
   Stop(); ResetIntegrals(); heading_.Reset(); worldVX_=worldVY_=0;
   stoppedPose_.Reset(); captureSince_=-1; ClearRangeWindow();
+  headingCorrectionRad_=0;
   state_=State::SettlingHeading; status_="Critical heading: neutral, waiting for settled angle";
 }
 bool GoalNavigationRoutine::StartHeadingAlignment(double headingRad,const NavigationInput& in) {
@@ -309,6 +286,7 @@ void GoalNavigationRoutine::CorrectFromWalls(NavigationInput& in,bool assist) {
     if (!window.count) window.next=0;
     const unsigned slot=window.next;
     window.offset[slot]=(hit.distance-in.rangeMM[sensor])*ray.direction[hit.axis];
+    window.range[slot]=in.rangeMM[sensor];
     window.stamp[slot]=in.stamp[sensor]; window.axis[slot]=hit.axis; window.wall[slot]=hit.wall;
     window.next=(slot+1)%3; window.count=std::min(3u,window.count+1);
     if (window.count==3) changed[hit.axis]=true;
@@ -324,7 +302,7 @@ void GoalNavigationRoutine::CorrectFromWalls(NavigationInput& in,bool assist) {
   wallStatus_=std::string("Stable wall support: X ")+(supported[0]?"active":"encoder")+
       ", Y "+(supported[1]?"active":"encoder");
 }
-bool GoalNavigationRoutine::StableWallBias(const NavigationInput& in,int axis,double& value,double wall,double since) const {
+bool GoalNavigationRoutine::StableWallBias(const NavigationInput& in,int axis,double& value,double wall,double since,double headingDelta) const {
   double low=1e9,high=-1e9,total=0; unsigned count=0;
   double bestNormal=-1,bestValue=0;
   for (int sensor=0;sensor<4;++sensor) {
@@ -332,10 +310,22 @@ bool GoalNavigationRoutine::StableWallBias(const NavigationInput& in,int axis,do
     if (window.count<3 || window.axis[0]!=axis || !UsableRange(in,sensor)) continue;
     if (wall>=0 && window.wall[0]!=wall) continue;
     if (since>=0 && *std::min_element(window.stamp,window.stamp+3)<std::max(since,in.stoppedSince)) continue;
-    const double minimum=*std::min_element(window.offset,window.offset+3);
-    const double maximum=*std::max_element(window.offset,window.offset+3);
+    double offsets[3]; bool consistent=true;
+    for (int sample=0;sample<3;++sample) {
+      offsets[sample]=window.offset[sample];
+      if (headingDelta==0) continue;
+      auto pose=SamplePose(window.stamp[sample]); pose.headingRad+=headingDelta;
+      const auto ray=SensorRay(pose,sensor);
+      const auto hit=KnownWall(ray,navigation_config::STOP_REFERENCE_MIN_COMPONENT);
+      if (hit.axis!=axis || hit.wall!=window.wall[sample] ||
+          std::fabs(hit.distance-window.range[sample])>navigation_config::WALL_MAX_INNOVATION_MM) { consistent=false; break; }
+      offsets[sample]=(hit.distance-window.range[sample])*ray.direction[axis];
+    }
+    if (!consistent) continue;
+    const double minimum=*std::min_element(offsets,offsets+3);
+    const double maximum=*std::max_element(offsets,offsets+3);
     if (maximum-minimum>navigation_config::WALL_SAMPLE_SPREAD_MM) continue;
-    const double candidate=Median3(window.offset);
+    const double candidate=Median3(offsets);
     low=std::min(low,candidate); high=std::max(high,candidate); total+=candidate; ++count;
     const double normal=std::fabs(SensorRay(in.motion.pose,sensor).direction[axis]);
     if (normal>bestNormal) { bestNormal=normal; bestValue=candidate; }
@@ -345,23 +335,94 @@ bool GoalNavigationRoutine::StableWallBias(const NavigationInput& in,int axis,do
   // wall contributes only its normal coordinate, never tangent position/yaw.
   value=since>=0?bestValue:total/count; return true;
 }
+void GoalNavigationRoutine::ReferenceRearHeading(const NavigationInput& in,double wallXMM,double wallYMM,double since) {
+  headingCorrectionRad_=0;
+  const auto skip=[this](const char* reason) { sonarHeadingStatus_=reason; };
+  if (!navigation_config::SONAR_HEADING_ENABLED) { skip("Disabled in RobotConfig.h"); return; }
+  if (!StationaryForReference(in) || since<0 || history_.empty()) { skip("Waiting for settled wall samples"); return; }
+  if (!UsableRange(in,1) || !UsableRange(in,3)) { skip("Skipped: need both rear echoes"); return; }
+  const auto& left=ranges_[1]; const auto& right=ranges_[3];
+  if (left.count<3 || right.count<3) { skip("Skipped: need three rear pairs"); return; }
+  if (*std::max_element(left.range,left.range+3)-*std::min_element(left.range,left.range+3)>navigation_config::WALL_SAMPLE_SPREAD_MM ||
+      *std::max_element(right.range,right.range+3)-*std::min_element(right.range,right.range+3)>navigation_config::WALL_SAMPLE_SPREAD_MM) {
+    skip("Skipped: unstable rear distances"); return;
+  }
+  const auto lm=localization_config::RANGE_SENSOR_MOUNTS[1],rm=localization_config::RANGE_SENSOR_MOUNTS[3];
+  if (std::fabs(lm.mountX_MM-rm.mountX_MM)>1e-6 || lm.beamAngleDeg!=180 || rm.beamAngleDeg!=180 ||
+      std::fabs(lm.mountY_MM-rm.mountY_MM-localization_config::SONAR_SPACING_MM)>1e-6) {
+    skip("Skipped: rear mounts not parallel"); return;
+  }
+  const int axis=left.axis[0]; const double wall=left.wall[0];
+  if (axis<0 || (axis==0?wallXMM:wallYMM)!=wall) { skip("Skipped: no selected rear wall"); return; }
+  double innovations[3]={}; int leftOrder[3]={0,1,2},rightOrder[3]={0,1,2};
+  std::sort(leftOrder,leftOrder+3,[&left](int a,int b) { return left.stamp[a]<left.stamp[b]; });
+  std::sort(rightOrder,rightOrder+3,[&right](int a,int b) { return right.stamp[a]<right.stamp[b]; });
+  for (int pair=0;pair<3;++pair) {
+    const int sample=leftOrder[pair],paired=rightOrder[pair];
+    if (std::fabs(left.stamp[sample]-right.stamp[paired])>navigation_config::SONAR_HEADING_MAX_PAIR_SKEW_S) {
+      skip("Skipped: rear pair timing"); return;
+    }
+    const double stamp[2]={left.stamp[sample],right.stamp[paired]};
+    const double range[2]={left.range[sample],right.range[paired]};
+    const int sensors[2]={1,3},slots[2]={sample,paired};
+    for (int side=0;side<2;++side) {
+      const auto& window=ranges_[sensors[side]];
+      if (stamp[side]<std::max(since,in.stoppedSince) || range[side]>navigation_config::SONAR_HEADING_MAX_RANGE_MM ||
+          window.axis[slots[side]]!=axis || window.wall[slots[side]]!=wall) { skip("Skipped: inconsistent rear wall"); return; }
+      const auto ray=SensorRay(SamplePose(stamp[side]),sensors[side]);
+      const auto hit=KnownWall(ray,navigation_config::STOP_REFERENCE_MIN_COMPONENT);
+      if (hit.axis!=axis || hit.wall!=wall) { skip("Skipped: rear wall changed"); return; }
+      // Keep the acoustic cone away from corners and the finite wall's ends.
+      const double margin=robot_bounds_config::CLEARANCE_MM+range[side]*
+          std::tan(robot_geometry::Radians(navigation_config::SONAR_HEADING_BEAM_HALF_ANGLE_DEG));
+      const double tangent=ray.origin[1-axis]+hit.distance*ray.direction[1-axis];
+      double low=0,high=axis==0?localization_config::ARENA_HEIGHT_MM:localization_config::ARENA_WIDTH_MM;
+      if (axis==1 && wall!=0 && wall!=localization_config::ARENA_HEIGHT_MM) {
+        low=arena_config::HORIZONTAL_WALL_MIN_X_MM; high=arena_config::HORIZONTAL_WALL_MAX_X_MM;
+      }
+      if (tangent<low+margin || tangent>high-margin) { skip("Skipped: rear beam near wall edge"); return; }
+    }
+    const auto ray=SensorRay(in.motion.pose,1);
+    const double heading=navigation_detail::RearWallHeading(range[0],range[1],axis,ray.direction[axis]);
+    const double tilt=std::atan2(range[1]-range[0],localization_config::SONAR_SPACING_MM);
+    innovations[pair]=robot_geometry::Wrap(heading-in.motion.pose.headingRad);
+    if (std::fabs(tilt)>robot_geometry::Radians(navigation_config::SONAR_HEADING_MAX_TILT_DEG) ||
+        std::fabs(innovations[pair])>robot_geometry::Radians(navigation_config::SONAR_HEADING_MAX_DIFFERENCE_DEG)) {
+      skip("Skipped: rear/gyro angle mismatch"); return;
+    }
+  }
+  if (*std::max_element(innovations,innovations+3)-*std::min_element(innovations,innovations+3)>
+      robot_geometry::Radians(navigation_config::SONAR_HEADING_MAX_SPREAD_DEG)) { skip("Skipped: unstable rear angle"); return; }
+  const double innovation=Median3(innovations);
+  headingCorrectionRad_=navigation_detail::RearHeadingStep(innovation);
+  const auto degreeText=[](double radians) {
+    const auto text=std::to_string(std::round(radians*1800/robot_geometry::PI)/10);
+    return text.substr(0,text.find('.')+2);
+  };
+  sonarHeadingStatus_=degreeText(robot_geometry::Wrap(in.motion.pose.headingRad+innovation))+" deg / "+
+      degreeText(headingCorrectionRad_)+" applied";
+}
 ArenaPoint GoalNavigationRoutine::ReferenceStopped(const NavigationInput& in,double wallXMM,double wallYMM,double since) {
   ArenaPoint correction={0,0};
   correctedAxes_=0;
+  headingCorrectionRad_=0;
   if (!HealthyMotion(in) || !StationaryForReference(in)) return correction;
+  ReferenceRearHeading(in,wallXMM,wallYMM,since);
   const double wall[2]={wallXMM,wallYMM};
   double* delta[2]={&correction.x,&correction.y};
   for (int axis=0;axis<2;++axis) {
     if (wall[axis]<0) continue;
-    if (!StableWallBias(in,axis,*delta[axis],wall[axis],since)) continue;
+    if (!StableWallBias(in,axis,*delta[axis],wall[axis],since,headingCorrectionRad_)) continue;
     correctedAxes_|=1u<<axis;
   }
   // Do not smuggle an uncommitted tangential driving bias into the next leg.
   // Only accepted wall-normal components enter global odometry; all other
-  // coordinates stay at the raw stopped pose. Start the next observer fresh.
+  // coordinates stay at the raw stopped pose. Rear-pair yaw, when accepted,
+  // is a separate bounded reference. Start the next observer fresh.
   for (auto& offset:rangeOffset_) offset=0;
   ClearRangeWindow();
-  controlPose_={in.motion.pose.x_MM+correction.x,in.motion.pose.y_MM+correction.y,in.motion.pose.headingRad};
+  controlPose_={in.motion.pose.x_MM+correction.x,in.motion.pose.y_MM+correction.y,
+      robot_geometry::Wrap(in.motion.pose.headingRad+headingCorrectionRad_)};
   return correction;
 }
 void GoalNavigationRoutine::ClearRangeWindow() {
@@ -373,6 +434,7 @@ bool GoalNavigationRoutine::BeginStoppedReference(const NavigationInput& in,doub
   if (!referenced_ || NeedsPositionCorrection() || !HealthyMotion(in)) return false;
   Stop(); ResetIntegrals(); heading_.Reset(); worldVX_=worldVY_=0;
   positionCorrection_={0,0}; goalWall_[0]=wallXMM; goalWall_[1]=wallYMM;
+  headingCorrectionRad_=0;
   alignmentOnly_=false;
   captureSince_=-1; stoppedPose_.Reset(); ClearRangeWindow();
   state_=State::Stopping; status_="Neutral: waiting for odometry pose to settle";
@@ -402,13 +464,21 @@ bool GoalNavigationRoutine::CollectStoppedRanges(const NavigationInput& input,do
   NavigationInput samples=input;
   CorrectFromWalls(samples,false); // collect only; keep the driving bias frozen
   status_="Stopped pose stable: capturing fresh wall ranges";
-  return !PendingStoppedRanges(input,wallXMM,wallYMM) ||
+  bool rearPending=false;
+  if (navigation_config::SONAR_HEADING_ENABLED && UsableRange(input,1) && UsableRange(input,3)) {
+    const auto a=KnownWall(SensorRay(input.motion.pose,1),navigation_config::STOP_REFERENCE_MIN_COMPONENT);
+    const auto b=KnownWall(SensorRay(input.motion.pose,3),navigation_config::STOP_REFERENCE_MIN_COMPONENT);
+    rearPending=a.axis>=0 && a.axis==b.axis && a.wall==b.wall &&
+        (a.axis==0?wallXMM:wallYMM)==a.wall && (ranges_[1].count<3 || ranges_[3].count<3);
+  }
+  return (!PendingStoppedRanges(input,wallXMM,wallYMM) && !rearPending) ||
       input.motion.now-captureSince_>=navigation_config::FINAL_SETTLE_S;
 }
 void GoalNavigationRoutine::ConfirmPositionCorrection() {
   if (!NeedsPositionCorrection()) return;
-  positionCorrection_={0,0}; state_=State::Complete;
-  status_=correctedAxes_?"Stopped pose updated; next movement may start":"Stopped pose retained; no usable wall reference";
+  const bool updated=correctedAxes_!=0 || headingCorrectionRad_!=0;
+  positionCorrection_={0,0}; headingCorrectionRad_=0; state_=State::Complete;
+  status_=updated?"Stopped pose updated; next movement may start":"Stopped pose retained; no usable wall reference";
 }
 void GoalNavigationRoutine::LimitClearance(const NavigationInput& in) {
   const auto& pose=in.motion.pose;
@@ -443,8 +513,7 @@ void GoalNavigationRoutine::LimitClearance(const NavigationInput& in) {
     if (!UsableRange(in,sensor) || history_.empty() || in.stamp[sensor]<history_.front().time) continue;
     const auto ray=SensorRay(SamplePose(in.stamp[sensor]),sensor);
     const double nx=ray.direction[0],ny=ray.direction[1];
-    const double distance=(ray.origin[0]+in.rangeMM[sensor]*nx-rawX)*nx+
-        (ray.origin[1]+in.rangeMM[sensor]*ny-rawY)*ny;
+    const double distance=navigation_detail::ProjectedRangeFromCentre(ray,in.rangeMM[sensor],rawX,rawY);
     limit(nx,ny,distance);
   }
   // Finite horizontal wall: keep sliding west/east until the full manipulator clears its end.
@@ -493,8 +562,8 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
   const auto& m=in.motion; const double previousYaw=yaw_; Stop();
   if (m.stopRequested) { Abort(); return; }
   // Preserve the one pending update until the producer acknowledges its commit.
-  if (NeedsPositionCorrection()) return;
-  positionCorrection_={0,0};
+  if (NeedsPositionCorrection() || (state_==State::ReferenceReady && poseResetPending_)) return;
+  positionCorrection_={0,0}; headingCorrectionRad_=0;
   if (!IsRunning()) return;
   if (state_==State::Reference) {
     if (!HealthyMotion(in)) { status_=initializationStatus_="Reference waiting: "+MotionIssue(in); return; }
@@ -524,14 +593,15 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
         poseResetPending_=false; initializationStatus_=status_; return;
       }
       const auto correction=ReferenceStopped(input,initialWall_[0],initialWall_[1],captureSince_);
-      requestedPose_={input.motion.pose.x_MM+correction.x,input.motion.pose.y_MM+correction.y,input.motion.pose.headingRad};
+      requestedPose_={input.motion.pose.x_MM+correction.x,input.motion.pose.y_MM+correction.y,
+          robot_geometry::Wrap(input.motion.pose.headingRad+headingCorrectionRad_)};
       initializationStatus_="Start referenced: X="+std::to_string(static_cast<int>(std::round(requestedPose_.x_MM)))+
           ", Y="+std::to_string(static_cast<int>(std::round(requestedPose_.y_MM)))+"; missing ranges use preset";
       poseResetPending_=true; state_=State::ReferenceReady; status_="Pose reference ready"; return;
     }
     unsigned used=0;
     initializationStatus_.clear();
-    static const char* names[4]={"left IR","rear sonar","right IR","front sonar"};
+    static const char* names[4]={"left IR","rear-left sonar","right IR","rear-right sonar"};
     for (int axis=0;axis<2;++axis) {
       int chosen=-1,facing=-1; double strongest=0,bestDirection=0,estimate=0;
       const double side=initialWall_[axis]>=seedCoordinate[axis]?1:-1;
@@ -607,9 +677,9 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
     }
     positionCorrection_=ReferenceStopped(input,goalWall_[0],goalWall_[1],captureSince_);
     // The pending update is only normal to observed walls; keep unsupported
-    // coordinates and yaw exactly as supplied by the stopped odometry.
+    // coordinates. Only the validated rear-pair reference may change yaw.
     controlPose_={input.motion.pose.x_MM+positionCorrection_.x,
-        input.motion.pose.y_MM+positionCorrection_.y,input.motion.pose.headingRad};
+        input.motion.pose.y_MM+positionCorrection_.y,robot_geometry::Wrap(input.motion.pose.headingRad+headingCorrectionRad_)};
     remaining_=std::hypot(goal_.x_MM-controlPose_.x_MM,goal_.y_MM-controlPose_.y_MM);
     state_=State::CorrectionReady; status_="Neutral: committing stopped pose update";
     return; // NEVER re-enter arrival driving because the reference changed XY

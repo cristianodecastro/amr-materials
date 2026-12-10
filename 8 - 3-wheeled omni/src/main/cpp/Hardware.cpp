@@ -235,24 +235,24 @@ bool Hardware::IsImuCalibrating() { return imuCalibrating_; }
 
 void Hardware::PingSonar(int index) {
   switch (index) {
-    case 0: frontSonar_.Ping(); break;
-    case 1: rearSonar_.Ping(); break;
+    case 0: rearLeftSonar_.Ping(); break;
+    case 1: rearRightSonar_.Ping(); break;
     default: break;
   }
 }
 
 double Hardware::GetSonarRangeMM(int index) const {
   switch (index) {
-    case 0: return frontSonar_.GetRangeMM();
-    case 1: return rearSonar_.GetRangeMM();
+    case 0: return rearLeftSonar_.GetRangeMM();
+    case 1: return rearRightSonar_.GetRangeMM();
     default: return -1.0;
   }
 }
 
 bool Hardware::IsSonarRangeValid(int index) const {
   switch (index) {
-    case 0: return frontSonar_.IsRangeValid();
-    case 1: return rearSonar_.IsRangeValid();
+    case 0: return rearLeftSonar_.IsRangeValid();
+    case 1: return rearRightSonar_.IsRangeValid();
     default: return false;
   }
 }
