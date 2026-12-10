@@ -64,13 +64,12 @@ constexpr double TapeSeekDirection(const Waypoint& position) {
       return task.initialLeftDirection;
   return 0; // no tape task at delivery/clearance positions
 }
-// Tape seeking is continuous; Cobra feedback corrects lateral position.
-// These cap/ramp the request; every active wheel still uses the global PWM floor.
-static constexpr double SCAN_SPEED_MMPS=30;
-// Requested tape acceleration (mm/s^2); lower softens acceleration and reversals.
-static constexpr double SCAN_ACCEL_MMPS2=30;
-// Reduced requested speed while translating to recover a partial tape pattern.
-static constexpr double SCAN_ALIGNMENT_SPEED_MMPS=15;
+// Relative translation increase above the global running floor: 0.10 means
+// 20 -> 22% on the smaller wheels, 40 -> 44% on the larger lateral wheel.
+static constexpr double SCAN_TRANSLATION_HEADROOM=0.10;
+// Seconds from minimum to the upper cap; larger values soften acceleration.
+// Seeing partial tape returns the ramp toward minimum while seeking continuously.
+static constexpr double SCAN_TRANSLATION_RAMP_S=2.0;
 // Ignore small left/right reflectance differences when selecting recovery direction.
 static constexpr double SCAN_BALANCE_DEADBAND=0.10;
 // Tape yaw can run with translation and uses the normal heading gains.
@@ -85,8 +84,8 @@ static constexpr double CENTER_DETECT_MIN_V=4.50;
 static constexpr double CENTER_SETTLE_S=0.30;
 static_assert(CENTER_DETECT_MIN_V>0 && CENTER_DETECT_MIN_V<=5 &&
     CENTER_SETTLE_S>0,"Tape voltage thresholds and verification time must be valid");
-static_assert(SCAN_SPEED_MMPS>0 && SCAN_ACCEL_MMPS2>0 && SCAN_ALIGNMENT_SPEED_MMPS>0 &&
-    SCAN_ALIGNMENT_SPEED_MMPS<=SCAN_SPEED_MMPS && SCAN_BALANCE_DEADBAND>=0 && SCAN_BALANCE_DEADBAND<1 &&
+static_assert(SCAN_TRANSLATION_HEADROOM>=0 && SCAN_TRANSLATION_HEADROOM<=1 &&
+    SCAN_TRANSLATION_RAMP_S>0 && SCAN_BALANCE_DEADBAND>=0 && SCAN_BALANCE_DEADBAND<1 &&
     SCAN_MAX_YAW_RATE_DPS>0 && SCAN_YAW_ACCEL_DPS2>0 &&
     SCAN_MAX_TRAVEL_MM>0 && SCAN_TIMEOUT_S>0,
     "Tape approach speed, travel/time bounds and verification interval must be positive");

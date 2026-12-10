@@ -38,6 +38,8 @@ class Hardware {
                                double maxOutput, double dt);
   void DriveAutonomousRobotRelative(double forward, double left, double yawRadps,
                                    double maxOutput, double dt);
+  // Tape controller has already bounded the mixed vector at the global floor.
+  void DriveTapeRobotRelative(double left,double yawRadps,double maxOutput,double dt);
   double GetWheelMeasuredMMps(int i) const { return wheelDrive_.MeasuredMMps(i); }
   bool HasDriveFault() const { return wheelDrive_.HasFault(); }
   std::string GetDriveStatus() const;
@@ -77,7 +79,7 @@ class Hardware {
   bool AutonomousMotorMotionAllowed() const;
   bool DriveMotorMotionAllowed() const;
   void DriveWithContext(double forward,double left,double yawRadps,
-                        double maxOutput,double dt,WheelDriveContext context);
+                        double maxOutput,double dt,WheelDriveContext context,bool tapeTranslation=false);
   bool autonomousDriveEnabled_=false;
   std::unique_ptr<studica::Cobra> cobra_;
   WheelDriveController wheelDrive_;

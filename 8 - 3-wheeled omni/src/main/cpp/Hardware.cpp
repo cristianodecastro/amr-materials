@@ -150,8 +150,13 @@ void Hardware::DriveAutonomousRobotRelative(double forward,double left,double ya
   DriveWithContext(forward,left,yawRadps,maxOutput,dt,WheelDriveContext::Autonomous);
 }
 
+void Hardware::DriveTapeRobotRelative(double left,double yawRadps,double maxOutput,double dt) {
+  const bool translating=std::fabs(left)>=wheel_drive_config::COMMAND_STOP_MMPS;
+  DriveWithContext(0,left,yawRadps,maxOutput,dt,WheelDriveContext::Autonomous,translating);
+}
+
 void Hardware::DriveWithContext(double forward,double left,double yawRadps,
-                               double maxOutput,double dt,WheelDriveContext context) {
+                               double maxOutput,double dt,WheelDriveContext context,bool tapeTranslation) {
   const bool teleop=context==WheelDriveContext::Teleop;
   if (!(teleop?TeleopMotorMotionAllowed():AutonomousMotorMotionAllowed())) {
     StopDrive(); return;
@@ -173,7 +178,10 @@ void Hardware::DriveWithContext(double forward,double left,double yawRadps,
   else controller.UpdateAutonomous(desired,counts,dt,maxOutput);
   double output[3]; for (int i=0;i<3;++i) output[i]=controller.Output(i);
   const double runningFloor=motor_output::DriveMinimumOutput(!teleop,forward,left,yawRadps);
-  if (!teleop) motor_output::PrepareAutonomousVector(output,maxOutput,runningFloor);
+  // TapeTranslation has already fitted yaw around a bounded lateral command.
+  // Common floor boosting here would defeat its narrow translation ramp.
+  // Encoder monitoring, final polarity, floor, cap and mode gates still apply.
+  if (!teleop && !tapeTranslation) motor_output::PrepareAutonomousVector(output,maxOutput,runningFloor);
   for (int i=0;i<3;++i) SetWheelPwm(i,output[i],maxOutput,runningFloor);
 }
 

@@ -482,7 +482,7 @@ void RobotSubsystem::InitializeNavigationDashboard() {
         " Y="+(start.wallYMM>=0?DisplayWallInput(start.wallYMM):"keep")+
         " H="+(position_driver_config::SET_INITIAL_HEADING?DisplayWallInput(start.headingDeg):"keep");
   }).WithPosition(5,2).WithSize(3,1);
-  tab.AddString("Navigation P8-r71",[this] {
+  tab.AddString("Navigation P8-r72",[this] {
     if (hardware_.HasDriveFault()) return hardware_.GetDriveStatus();
     if (autoLiftStartupActive_) return std::string("First Auto: calibrating lift");
     if (!routineNotice_.empty()) return routineNotice_;
@@ -625,7 +625,7 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
     if (tapeSearch_.Fault()) { StopPositionDriver(positionStatus_); return; }
     hardware_.SetAutonomousDriveEnabled(tapeSearch_.Running());
     if (tapeSearch_.Running())
-      hardware_.DriveAutonomousRobotRelative(tapeSearch_.Forward(),tapeSearch_.Left(),tapeSearch_.Yaw(),
+      hardware_.DriveTapeRobotRelative(tapeSearch_.Left(),tapeSearch_.Yaw(),
           localization_config::TELEOP_MAX_MOTOR_OUTPUT,dt);
     else hardware_.StopDrive();
     if (hardware_.HasDriveFault()) { StopPositionDriver(hardware_.GetDriveStatus()); return; }

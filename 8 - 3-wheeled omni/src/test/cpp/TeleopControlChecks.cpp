@@ -498,6 +498,49 @@ constexpr bool AutoRampStartsIntendedWheelsTogether() {
 }
 static_assert(AutoRampStartsIntendedWheelsTogether(),"Small Auto ramps retain lateral wheel ratios and the global floor; Teleop neutral thresholds stay unchanged");
 
+constexpr bool TapeDutyRampKeepsTranslationBounded() {
+  const double cap=localization_config::TELEOP_MAX_MOTOR_OUTPUT;
+  const double floor=wheel_drive_config::MIN_RUNNING_OUTPUT;
+  for (double direction:{-1.0,1.0}) {
+    const auto minimum=motor_output::TapeTranslation(direction,1,0);
+    const auto maximum=motor_output::TapeTranslation(direction,1+position_driver_config::SCAN_TRANSLATION_HEADROOM,0);
+    if (!minimum.valid || !maximum.valid || minimum.leftMMps*direction<=0) return false;
+    if (!Near(maximum.leftMMps/minimum.leftMMps,1+position_driver_config::SCAN_TRANSLATION_HEADROOM)) return false;
+    for (double scale:{1.0,1.05,1.10}) for (double yaw:{-1.0,0.0,1.0}) {
+      const auto request=motor_output::TapeTranslation(direction,scale,yaw);
+      if (!request.valid || request.yawRadps*yaw<0 || Abs(request.yawRadps)>Abs(yaw)+1e-9) return false;
+      // Yaw must never change the selected translation magnitude.
+      const auto straight=motor_output::TapeTranslation(direction,scale,0);
+      if (!Near(request.leftMMps,straight.leftMMps)) return false;
+      double desired[3]={},counts[3]={};
+      for (int i=0;i<3;++i) {
+        desired[i]=drive_kinematics::WheelSpeedMMps(i,0,request.leftMMps,request.yawRadps);
+        const double duty=desired[i]/localization_config::MAX_WHEEL_SPEED_MMPS;
+        if (Abs(duty)<floor-1e-9 || Abs(duty)>cap+1e-9) return false;
+      }
+      WheelDriveController wheels;
+      wheels.UpdateAutonomous(desired,counts,0.02,cap);
+      for (int i=0;i<3;++i) {
+        // Production tape path skips common-vector boosting after this mixer.
+        if (!Near(wheels.Output(i),desired[i]/localization_config::MAX_WHEEL_SPEED_MMPS)) return false;
+        const double actual=Abs(motor_output::WheelTitanPercent(i,wheels.Output(i),cap))/100.0;
+        if (actual<floor-1e-9 || actual>cap+1e-9) return false;
+      }
+    }
+    // No-yaw installed lateral geometry has a 1:2:1 pattern at both caps.
+    for (int i=0;i<3;++i) {
+      const double duty=Abs(drive_kinematics::WheelSpeedMMps(i,0,minimum.leftMMps,0)/localization_config::MAX_WHEEL_SPEED_MMPS);
+      if (!Near(duty,(i==1?2:1)*floor)) return false;
+    }
+    const auto limited=motor_output::TapeTranslation(direction,1,-direction);
+    if (!Near(limited.yawRadps,0)) return false;
+  }
+  return !motor_output::TapeTranslation(0,1,0).valid &&
+      !motor_output::TapeTranslation(-1,1,0,0.39).valid &&
+      !motor_output::TapeTranslation(-1,1,std::numeric_limits<double>::quiet_NaN()).valid;
+}
+static_assert(TapeDutyRampKeepsTranslationBounded(),"Tape ramp keeps the global floor, lateral ratios and speed cap while clipping yaw without translation boost");
+
 constexpr bool TapeCenterAndRetreatGeometry() {
   const double white[4]={cobra_config::COBRA_FLOOR_V[0],cobra_config::COBRA_FLOOR_V[1],
       cobra_config::COBRA_FLOOR_V[2],cobra_config::COBRA_FLOOR_V[3]};
@@ -520,7 +563,7 @@ constexpr bool TapeCenterAndRetreatGeometry() {
   const double distance=position_driver_config::BACKWARD_AFTER_TAPE_MM;
   for (double heading:{0.0,-90.0,90.0,180.0}) {
     const RobotPose start={1000,1000,heading*robot_geometry::PI/180};
-    const double speed=position_driver_config::SCAN_SPEED_MMPS;
+    const double speed=std::fabs(motor_output::TapeTranslation(-1,1,0).leftMMps);
     const auto request=TapeSearchController::RightwardRequest(speed);
     if (request.y!=-speed || request.x!=0) return false;
     const double angle=start.headingRad+robot_geometry::PI/2;

@@ -1,4 +1,5 @@
 #include "Autonomous.h"
+#include "TeleopControl.h"
 #include <algorithm>
 #include <cmath>
 
@@ -59,13 +60,13 @@ std::string HeadingMotionControl::CheckFeedback(double previousRequest,double me
 
 void TapeSearchController::Start(const RobotPose& pose,double now,double initialLeftDirection) {
   startPose_=pose; started_=now; activeTime_=travel_=forward_=left_=yaw_=0;
-  centeredSince_=-1; seekDirection_=initialLeftDirection>0?1:-1; tapeSeen_=false;
+  centeredSince_=-1; translationRamp_=0; seekDirection_=initialLeftDirection>0?1:-1; tapeSeen_=false;
   state_=State::Approaching; heading_.Reset(); stoppedPose_.Reset();
   status_=seekDirection_<0?"Tape: continuous robot-right seek":"Tape: continuous robot-left seek";
 }
 void TapeSearchController::Abort() {
   state_=State::Aborted; forward_=left_=yaw_=0;
-  heading_.Reset(); stoppedPose_.Reset(); centeredSince_=-1;
+  heading_.Reset(); stoppedPose_.Reset(); centeredSince_=-1; translationRamp_=0;
   status_="Tape task stopped";
 }
 void TapeSearchController::Fail(const std::string& reason) { Abort(); state_=State::Fault; status_=reason; }
@@ -82,7 +83,7 @@ void TapeSearchController::Update(const MotionInput& m,const LineReading& line,b
       std::isfinite(stamp) && stamp>=started_ && stamp<=m.now &&
       m.now-stamp<=localization_config::SENSOR_STALE_S;
   if (!fresh) {
-    state_=State::Approaching; heading_.Reset(); stoppedPose_.Reset(); centeredSince_=-1;
+    state_=State::Approaching; heading_.Reset(); stoppedPose_.Reset(); centeredSince_=-1; translationRamp_=0;
     status_="Tape: neutral; waiting for fresh valid Cobra"; return;
   }
   const double dt=std::min(m.dt,localization_config::AUTO_MAX_CONTROL_STEP_S);
@@ -117,15 +118,24 @@ void TapeSearchController::Update(const MotionInput& m,const LineReading& line,b
   const double balance=LateralBalance(line.volts);
   if (tapeSeen_ && balance>position_driver_config::SCAN_BALANCE_DEADBAND) seekDirection_=1;
   else if (tapeSeen_ && balance<-position_driver_config::SCAN_BALANCE_DEADBAND) seekDirection_=-1;
-  // Seek in the storage's configured direction. Once seen, reflectance directs
-  // continuous lateral recovery, including after translation/yaw moves it off-line.
-  const double speed=tapeSeen_?position_driver_config::SCAN_ALIGNMENT_SPEED_MMPS:position_driver_config::SCAN_SPEED_MMPS;
-  const double wantedLeft=onTape?0:seekDirection_*speed;
-  const auto ramp=navigation_detail::RampVelocity({0,oldLeft},{0,wantedLeft},position_driver_config::SCAN_ACCEL_MMPS2*dt);
-  left_=ramp.y;
+  // Use exactly the final-position PI gains. Tape only limits yaw rate/ramp;
+  // gyro samples, target angle and final heading tolerance remain unchanged.
   yaw_=heading_.Request(error,oldYaw,m.yawRateRadps,dt,heading_control_config::HEADING_TOLERANCE_RAD,
       navigation_config::HEADING_KP,robot_geometry::Radians(position_driver_config::SCAN_MAX_YAW_RATE_DPS),0,
       navigation_config::HEADING_KI,robot_geometry::Radians(position_driver_config::SCAN_YAW_ACCEL_DPS2));
+  if (!onTape) {
+    // Begin/reverse/recover at the global minimum. Partial Cobra detection ramps
+    // back toward minimum; white floor permits only the small configured rise.
+    if (oldLeft==0 || oldLeft*seekDirection_<0) translationRamp_=0;
+    else translationRamp_=std::max(0.0,std::min(1.0,translationRamp_+
+        (visible?-1:1)*dt/position_driver_config::SCAN_TRANSLATION_RAMP_S));
+    const auto request=motor_output::TapeTranslation(seekDirection_,
+        1+position_driver_config::SCAN_TRANSLATION_HEADROOM*translationRamp_,yaw_);
+    if (!request.valid) { Fail("Tape: PWM floor and cap incompatible - stopped"); return; }
+    left_=request.leftMMps; yaw_=request.yawRadps;
+    // Save the actually applicable yaw, so the next feedback check and ramp
+    // cannot treat a clipped correction as a turn that was sent to the motors.
+  } else translationRamp_=0;
   if (onTape && headingOK) {
     // Stop on the actual target pattern; do not run a residual ramp through it.
     forward_=left_=yaw_=0; state_=State::Settling;

@@ -947,7 +947,8 @@ void ContinuousTapeRechecksAfterEveryCorrection() {
   for (int i=0;i<4;++i) line.volts[i]=cobra_config::COBRA_FLOOR_V[i];
   motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,false);
   REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Approaching && scan.Left()<0);
-  REQUIRE_ARENA(-scan.Left()<=position_driver_config::SCAN_ACCEL_MMPS2*motion.dt+1e-9);
+  const auto minimum=motor_output::TapeTranslation(-1,1,0);
+  REQUIRE_ARENA(minimum.valid && Near(scan.Left(),minimum.leftMMps));
   // An arbitrary encoder displacement must not insert a short-step stop.
   motion.pose.y_MM-=20;
   motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,false);

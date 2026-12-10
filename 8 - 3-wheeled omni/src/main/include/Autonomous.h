@@ -362,6 +362,7 @@ class TapeSearchController {
   State state_=State::Idle;
   double started_=0,activeTime_=0,travel_=0,forward_=0,left_=0,yaw_=0;
   double centeredSince_=-1;
+  double translationRamp_=0; // 0..1: shared floor to configured tape headroom
   double seekDirection_=-1; // body +left; initial search is robot-right
   bool tapeSeen_=false;
   std::string status_="Not started";
