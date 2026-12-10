@@ -345,6 +345,53 @@ constexpr bool IntegralLimitsAndResetContract() {
 }
 static_assert(IntegralLimitsAndResetContract(),"Integral uses elapsed seconds, stays bounded, rejects windup, and resets on reversal/neutral/invalid input");
 
+constexpr bool PositionIntegralIsUnclamped() {
+  UnclampedPositionIntegral one,two;
+  const double combined=one.Request(100,0.2);
+  two.Request(100,0.1);
+  if (std::fabs(combined-two.Request(100,0.1))>1e-9) return false;
+  UnclampedPositionIntegral accumulated;
+  for (int sample=0;sample<1000;++sample) {
+    const double request=accumulated.Request(100,0.1);
+    const auto bounded=navigation_detail::LimitSpeed({request,request},navigation_config::SPEED_MMPS);
+    if (std::hypot(bounded.x,bounded.y)>navigation_config::SPEED_MMPS+1e-9) return false;
+  }
+  if (accumulated.ErrorSeconds()<9999) return false;
+  const double previous=accumulated.ErrorSeconds();
+  accumulated.Request(-1,0.1);
+  if (std::fabs(accumulated.ErrorSeconds()-(previous-0.1))>1e-9) return false;
+  accumulated.Reset();
+  return accumulated.ErrorSeconds()==0;
+}
+static_assert(PositionIntegralIsUnclamped(),"XY I accumulates elapsed error through output saturation and unwinds naturally on reversal; only output speed is capped");
+
+constexpr bool VelocityRampBoundsChangesAndReversals() {
+  const auto target=navigation_detail::LimitSpeed({300,400},navigation_config::SPEED_MMPS);
+  const auto once=navigation_detail::RampVelocity({0,0},target,6);
+  const auto half=navigation_detail::RampVelocity({0,0},target,3);
+  const auto twice=navigation_detail::RampVelocity(half,target,3);
+  const auto reversal=navigation_detail::RampVelocity({50,0},{-50,0},10);
+  return std::hypot(once.x,once.y)<=6+1e-9 && std::fabs(once.x-twice.x)<1e-9 &&
+      std::fabs(once.y-twice.y)<1e-9 && reversal.x==40 && reversal.y==0;
+}
+static_assert(VelocityRampBoundsChangesAndReversals(),"A single vector ramp limits acceleration for diagonals and direction reversal without jumping signs");
+
+constexpr bool AutoRampStartsIntendedWheelsTogether() {
+  WheelDriveController automatic,manual;
+  const double counts[3]={0,0,0},request[3]={-0.3,0.6,-0.3};
+  automatic.UpdateAutonomous(request,counts,0.02,0.5);
+  manual.Update(request,counts,0.02,0.5);
+  if (!(automatic.Output(0)<0 && automatic.Output(1)>0 && automatic.Output(2)<0)) return false;
+  if (manual.Output(0)!=0 || manual.Output(2)!=0) return false;
+  double output[3]={automatic.Output(0),automatic.Output(1),automatic.Output(2)};
+  const double floor=motor_output::DriveMinimumOutput(true,0,-0.6,0);
+  if (floor!=wheel_drive_config::MIN_RUNNING_OUTPUT) return false;
+  motor_output::PrepareAutonomousVector(output,0.5,floor);
+  return std::fabs(std::fabs(output[1])-2*std::fabs(output[0]))<1e-9 &&
+      std::fabs(output[0])>=floor-1e-9 && std::fabs(output[2])>=floor-1e-9;
+}
+static_assert(AutoRampStartsIntendedWheelsTogether(),"Small Auto ramps retain lateral wheel ratios and the global floor; Teleop neutral thresholds stay unchanged");
+
 constexpr bool TapeCenterAndRetreatGeometry() {
   const double white[4]={cobra_config::COBRA_FLOOR_V[0],cobra_config::COBRA_FLOOR_V[1],
       cobra_config::COBRA_FLOOR_V[2],cobra_config::COBRA_FLOOR_V[3]};

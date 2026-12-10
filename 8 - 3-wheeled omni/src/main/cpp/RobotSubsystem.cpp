@@ -484,7 +484,7 @@ void RobotSubsystem::InitializeNavigationDashboard() {
         " Y="+(start.wallYMM>=0?DisplayWallInput(start.wallYMM):"keep")+
         " H="+(position_driver_config::SET_INITIAL_HEADING?DisplayWallInput(start.headingDeg):"keep");
   }).WithPosition(5,2).WithSize(3,1);
-  tab.AddString("Navigation P8-r66",[this] {
+  tab.AddString("Navigation P8-r67",[this] {
     if (hardware_.HasDriveFault()) return hardware_.GetDriveStatus();
     if (autoLiftStartupActive_) return std::string("First Auto: calibrating lift");
     if (!routineNotice_.empty()) return routineNotice_;
@@ -539,7 +539,9 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
     hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
     if (!GoalNavigationRoutine::StationaryForReference(NavigationSample(now,dt))) return;
     const auto& goal=position_driver_config::ROUTE[activePosition_];
-    if (!navigation_.StartHeadingAlignment(robot_geometry::Radians(goal.headingDeg),NavigationSample(now,dt))) {
+    if (!navigation_.StartHeadingAlignment(robot_geometry::Radians(goal.headingDeg),NavigationSample(now,dt),
+        robot_geometry::Radians(position_driver_config::SCAN_MAX_YAW_RATE_DPS),
+        robot_geometry::Radians(position_driver_config::SCAN_YAW_ACCEL_DPS2))) {
       StopPositionDriver(navigation_.Status()); return;
     }
     enter(PositionStage::AlignTapeHeading,"Before tape: checking the configured critical heading");

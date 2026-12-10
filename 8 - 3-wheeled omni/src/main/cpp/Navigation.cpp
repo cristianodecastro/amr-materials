@@ -132,7 +132,7 @@ void GoalNavigationRoutine::BeginHeadingCheck() {
   headingCorrectionRad_=0;
   state_=State::SettlingHeading; status_="Critical heading: neutral, waiting for settled angle";
 }
-bool GoalNavigationRoutine::StartHeadingAlignment(double headingRad,const NavigationInput& in) {
+bool GoalNavigationRoutine::StartHeadingAlignment(double headingRad,const NavigationInput& in,double maxYaw,double acceleration) {
   if (IsRunning()) return false;
   if (!referenced_) { status_="Initialize pose before heading alignment"; return false; }
   if (!HealthyMotion(in)) { status_="Cannot align heading: "+MotionIssue(in); return false; }
@@ -140,6 +140,8 @@ bool GoalNavigationRoutine::StartHeadingAlignment(double headingRad,const Naviga
   goal_=in.motion.pose; goal_.headingRad=robot_geometry::Wrap(headingRad);
   goalWall_[0]=goalWall_[1]=-1; positionCorrection_={0,0};
   requireSettledHeading_=true; alignmentOnly_=true;
+  alignmentMaxYaw_=std::min(maxYaw,navigation_config::MAX_YAW_RATE_RADPS);
+  alignmentYawAccel_=acceleration;
   BeginHeadingCheck(); return true;
 }
 void GoalNavigationRoutine::AdvanceRoute(const NavigationInput& in) {
@@ -164,96 +166,52 @@ void GoalNavigationRoutine::AdvanceRoute(const NavigationInput& in) {
   }
 }
 ArenaPoint GoalNavigationRoutine::TranslationPI(double dx,double dy,double cap,double minimum,double dt) {
-  const double distance=std::hypot(dx,dy);
-  if (distance<=wheel_drive_config::COMMAND_STOP_MMPS || cap<=0) {
-    xyIntegral_[0].Reset(); xyIntegral_[1].Reset(); return {0,0};
-  }
-  double error[2]={dx,dy},request[2]={};
-  for (int axis=0;axis<2;++axis) {
-    const double base=navigation_config::POSITION_KP*error[axis];
-    const double componentCap=cap*std::fabs(error[axis])/distance;
-    request[axis]=base+xyIntegral_[axis].Update(error[axis],dt,navigation_config::POSITION_KI,
-        navigation_config::POSITION_I_LIMIT_MMPS,base,componentCap);
-  }
-  const double magnitude=std::hypot(request[0],request[1]);
-  if (magnitude==0) return {0,0};
-  const double speed=std::min(cap,std::max(minimum,magnitude));
-  return {request[0]*speed/magnitude,request[1]*speed/magnitude};
+  // Integrate the real elapsed interval even when actuator speed is saturated.
+  return navigation_detail::LimitSpeed({xyIntegral_[0].Request(dx,dt),xyIntegral_[1].Request(dy,dt)},cap,minimum);
 }
 void GoalNavigationRoutine::DriveRoute(const NavigationInput& in,double previousYaw) {
-  const auto& m=in.motion; const ArenaPoint center={m.pose.x_MM,m.pose.y_MM};
+  const auto& m=in.motion;
   AdvanceRoute(in);
-  remaining_=std::hypot(route_[leg_].x_MM-center.x,route_[leg_].y_MM-center.y);
+  const auto& target=route_[leg_];
+  const bool intermediate=leg_+1<route_.size();
+  const double dx=target.x_MM-m.pose.x_MM,dy=target.y_MM-m.pose.y_MM;
+  const double distance=std::hypot(dx,dy);
+  remaining_=distance;
   for (unsigned i=leg_+1;i<route_.size();++i)
     remaining_+=std::hypot(route_[i].x_MM-route_[i-1].x_MM,route_[i].y_MM-route_[i-1].y_MM);
-  const double angle=robot_geometry::ArenaAngle(m.pose.headingRad),co=std::cos(angle),si=std::sin(angle);
-  const bool intermediate=leg_+1<route_.size();
-  // Begin the final commanded orientation on the final LEG, not after XY stops.
-  const double target=intermediate?(carryHeading_?carriedHeading_:route_[leg_].headingRad):goal_.headingRad;
-  const double headingError=robot_geometry::Wrap(target-m.pose.headingRad);
-  const bool inPlace=intermediate && std::hypot(route_[leg_].x_MM-legStart_.x,route_[leg_].y_MM-legStart_.y)<navigation_config::MIN_SEGMENT_MM;
-  if (!intermediate && remaining_<=navigation_config::FINAL_APPROACH_DISTANCE_MM) finalToleranceActive_=true;
-  const bool finalTolerance=finalToleranceActive_;
+
+  // Heading remains independent, so XY and yaw can run together.
+  const double targetHeading=intermediate?(carryHeading_?carriedHeading_:target.headingRad):goal_.headingRad;
+  const double headingError=robot_geometry::Wrap(targetHeading-m.pose.headingRad);
+  const bool inPlace=intermediate && std::hypot(target.x_MM-legStart_.x,target.y_MM-legStart_.y)<navigation_config::MIN_SEGMENT_MM;
+  if (!intermediate && distance<=navigation_config::FINAL_APPROACH_DISTANCE_MM) finalToleranceActive_=true;
   const double release=inPlace?navigation_config::INTERMEDIATE_HEADING_TOLERANCE_RAD:
-      (finalTolerance?heading_control_config::HEADING_TOLERANCE_RAD:navigation_config::TRANSIT_HEADING_RELEASE_RAD);
+      (finalToleranceActive_?heading_control_config::HEADING_TOLERANCE_RAD:navigation_config::TRANSIT_HEADING_RELEASE_RAD);
   const bool narrow=KnownClearance(m.pose)<robot_bounds_config::CLEARANCE_MM+navigation_config::INTERMEDIATE_POSITION_TOLERANCE_MM;
-  const double start=inPlace || finalTolerance?release:(narrow?
+  const double start=inPlace || finalToleranceActive_?release:(narrow?
       std::min(navigation_config::INTERMEDIATE_HEADING_TOLERANCE_RAD,navigation_config::TRANSIT_HEADING_START_RAD):
       navigation_config::TRANSIT_HEADING_START_RAD);
-  if (target!=transitHeadingTarget_) { transitHeadingTarget_=target; transitHeadingActive_=false; heading_.ResetIntegral(); }
+  if (targetHeading!=transitHeadingTarget_) { transitHeadingTarget_=targetHeading; transitHeadingActive_=false; heading_.ResetIntegral(); }
   if (!transitHeadingActive_ && std::fabs(headingError)>start) transitHeadingActive_=true;
   if (std::fabs(headingError)<=release) transitHeadingActive_=false;
-  yaw_=transitHeadingActive_?heading_.Request(headingError,previousYaw,m.yawRateRadps,m.dt,
+  const double rampDt=std::min(m.dt,localization_config::AUTO_MAX_CONTROL_STEP_S);
+  yaw_=transitHeadingActive_?heading_.Request(headingError,previousYaw,m.yawRateRadps,rampDt,
       release,navigation_config::HEADING_KP,navigation_config::MAX_YAW_RATE_RADPS,navigation_config::MIN_YAW_RATE_RADPS):0;
   if (!transitHeadingActive_) heading_.ResetIntegral();
-  if (std::fabs(yaw_)<=wheel_drive_config::COMMAND_STOP_RADPS) transitHeadingActive_=false;
-  if (!intermediate) {
-    const double dx=goal_.x_MM-center.x,dy=goal_.y_MM-center.y;
-    const double distance=std::hypot(dx,dy);
-    // Same speed cap/acceleration as transit. This continuous stopping envelope
-    // is physical end-point braking, not a reduced-speed goal mode or pulse task.
-    const double available=std::max(0.0,distance-navigation_config::POSITION_TOLERANCE_MM);
-    const double response=navigation_config::ACCEL_MMPS2*navigation_config::FINAL_BRAKE_RESPONSE_S;
-    const double speed=std::min(navigation_config::SPEED_MMPS,
-        std::sqrt(response*response+2*navigation_config::ACCEL_MMPS2*available)-response);
-    const auto request=TranslationPI(dx,dy,speed,0,m.dt);
-    const double wantedX=request.x,wantedY=request.y;
-    const double change=std::hypot(wantedX-worldVX_,wantedY-worldVY_);
-    const double gain=change>0?std::min(1.0,navigation_config::ACCEL_MMPS2*m.dt/change):1;
-    worldVX_+=gain*(wantedX-worldVX_); worldVY_+=gain*(wantedY-worldVY_);
-    forward_=co*worldVX_+si*worldVY_; left_=-si*worldVX_+co*worldVY_;
-    status_="Final leg: continuous XY + yaw";
-    return;
+
+  const double tolerance=intermediate?navigation_config::INTERMEDIATE_POSITION_TOLERANCE_MM:navigation_config::POSITION_TOLERANCE_MM;
+  if (distance<=tolerance) {
+    // Neutral inside tolerance: do not turn a deceleration tail into minimum PWM.
+    xyIntegral_[0].Reset(); xyIntegral_[1].Reset(); worldVX_=worldVY_=0;
+  } else {
+    const auto wanted=TranslationPI(dx,dy,navigation_config::SPEED_MMPS,
+        intermediate?navigation_config::MIN_PASS_SPEED_MMPS:0,m.dt);
+    const auto ramped=navigation_detail::RampVelocity({worldVX_,worldVY_},wanted,navigation_config::ACCEL_MMPS2*rampDt);
+    worldVX_=ramped.x; worldVY_=ramped.y;
   }
-  const auto p=route_[leg_]; const double distance=std::hypot(p.x_MM-center.x,p.y_MM-center.y);
-  if (distance<=navigation_config::INTERMEDIATE_POSITION_TOLERANCE_MM) {
-    xyIntegral_[0].Reset(); xyIntegral_[1].Reset();
-    worldVX_=worldVY_=0; status_="In-place turn "+std::to_string(leg_+1); return;
-  }
-  ArenaPoint carrot={p.x_MM,p.y_MM};
-  const auto next=route_[leg_+1]; const double ox=next.x_MM-p.x_MM,oy=next.y_MM-p.y_MM,outgoing=std::hypot(ox,oy);
-  const double cap=navigation_config::SPEED_MMPS;
-  double cornerSpeed=navigation_config::MIN_PASS_SPEED_MMPS;
-  if (outgoing>navigation_config::MIN_SEGMENT_MM) {
-    const double ix=p.x_MM-legStart_.x,iy=p.y_MM-legStart_.y,incoming=std::hypot(ix,iy);
-    const double cosine=incoming>navigation_config::MIN_SEGMENT_MM?std::max(-1.0,std::min(1.0,(ix*ox+iy*oy)/(incoming*outgoing))):1;
-    cornerSpeed=std::max(cornerSpeed,cap*std::sqrt(std::max(0.0,cosine)));
-    const double blend=std::min(std::min(navigation_config::CORNER_BLEND_MM,navigation_config::INTERMEDIATE_POSITION_TOLERANCE_MM),std::min(outgoing/2,
-        std::max(0.0,navigation_config::LOOKAHEAD_MM-distance)));
-    carrot={p.x_MM+ox*blend/outgoing,p.y_MM+oy*blend/outgoing};
-  }
-  double speed=std::min(cap,std::sqrt(cornerSpeed*cornerSpeed+2*navigation_config::ACCEL_MMPS2*
-      std::max(0.0,distance-navigation_config::LOOKAHEAD_MM)));
-  if (std::hypot(carrot.x-center.x,carrot.y-center.y)<navigation_config::MIN_SEGMENT_MM) carrot={p.x_MM,p.y_MM};
-  // Keep the existing planned pass speed. PI adjusts direction here; only the
-  // final leg uses proportional speed reduction inside the braking envelope.
-  const auto request=TranslationPI(carrot.x-center.x,carrot.y-center.y,speed,speed,m.dt);
-  const double wantedX=request.x,wantedY=request.y;
-  const double change=std::hypot(wantedX-worldVX_,wantedY-worldVY_);
-  const double gain=change>0?std::min(1.0,navigation_config::ACCEL_MMPS2*m.dt/change):1;
-  worldVX_+=gain*(wantedX-worldVX_); worldVY_+=gain*(wantedY-worldVY_);
+  const double angle=robot_geometry::ArenaAngle(m.pose.headingRad),co=std::cos(angle),si=std::sin(angle);
   forward_=co*worldVX_+si*worldVY_; left_=-si*worldVX_+co*worldVY_;
-  status_="Intermediate "+std::to_string(leg_+1)+"/"+std::to_string(IntermediateCount())+"; XY and heading";
+  status_=intermediate?"Intermediate: XY PI + velocity ramp":"Goal: XY PI + velocity ramp";
 }
 RobotPose GoalNavigationRoutine::SamplePose(double stamp) const {
   for (unsigned i=1;i<history_.size();++i) if (stamp<=history_[i].time) {
@@ -494,8 +452,7 @@ void GoalNavigationRoutine::LimitClearance(const NavigationInput& in) {
   }
   const double a=robot_geometry::ArenaAngle(pose.headingRad),co=std::cos(a),si=std::sin(a);
   double vx=co*forward_-si*left_,vy=si*forward_+co*left_;
-  const double requestedVX=vx,requestedVY=vy;
-  const double response=navigation_config::FINAL_BRAKE_RESPONSE_S;
+  const double response=navigation_config::CLEARANCE_RESPONSE_S;
   const double acceleration=navigation_config::ACCEL_MMPS2;
   const auto support=[&](double nx,double ny) {
     return std::max(navigation_detail::FootprintSupport(pose.headingRad,nx,ny),
@@ -542,8 +499,6 @@ void GoalNavigationRoutine::LimitClearance(const NavigationInput& in) {
     yaw_*=low;
     heading_.ResetIntegral();
   }
-  if (std::fabs(vx-requestedVX)>1e-6) xyIntegral_[0].Reset();
-  if (std::fabs(vy-requestedVY)>1e-6) xyIntegral_[1].Reset();
   forward_=co*vx+si*vy; left_=-si*vx+co*vy;
   worldVX_=vx; worldVY_=vy;
 }
@@ -649,7 +604,9 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
     xyIntegral_[0].Reset(); xyIntegral_[1].Reset(); worldVX_=worldVY_=0;
     yaw_=heading_.Request(robot_geometry::Wrap(goal_.headingRad-m.pose.headingRad),previousYaw,m.yawRateRadps,
         std::min(m.dt,localization_config::AUTO_MAX_CONTROL_STEP_S),heading_control_config::HEADING_TOLERANCE_RAD,
-        navigation_config::HEADING_KP,navigation_config::MAX_YAW_RATE_RADPS,navigation_config::MIN_YAW_RATE_RADPS);
+        navigation_config::HEADING_KP,alignmentOnly_?alignmentMaxYaw_:navigation_config::MAX_YAW_RATE_RADPS,
+        navigation_config::MIN_YAW_RATE_RADPS,navigation_config::HEADING_KI,
+        alignmentOnly_?alignmentYawAccel_:heading_control_config::HOLD_YAW_ACCEL_RADPS2);
     LimitClearance(in);
     status_="Critical heading: correcting yaw only before the next task";
     if (std::fabs(yaw_)<=wheel_drive_config::COMMAND_STOP_RADPS) BeginHeadingCheck();
@@ -684,7 +641,6 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
     state_=State::CorrectionReady; status_="Neutral: committing stopped pose update";
     return; // NEVER re-enter arrival driving because the reference changed XY
   }
-  in.motion.dt=std::min(in.motion.dt,localization_config::AUTO_MAX_CONTROL_STEP_S);
   CorrectFromWalls(in);
   controlPose_=m.pose;
   remaining_=std::hypot(goal_.x_MM-m.pose.x_MM,goal_.y_MM-m.pose.y_MM);
@@ -693,13 +649,7 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
   const double headingError=std::fabs(robot_geometry::Wrap(goal_.headingRad-m.pose.headingRad));
   DriveRoute(in,previousYaw);
   LimitClearance(in);
-  const double a=robot_geometry::ArenaAngle(m.pose.headingRad),co=std::cos(a),si=std::sin(a);
-  const double measuredX=co*in.forwardMMps-si*in.leftMMps,measuredY=si*in.forwardMMps+co*in.leftMMps;
-  const double dx=goal_.x_MM-m.pose.x_MM,dy=goal_.y_MM-m.pose.y_MM;
-  const double predictedError=std::hypot(dx-measuredX*navigation_config::FINAL_BRAKE_RESPONSE_S,
-      dy-measuredY*navigation_config::FINAL_BRAKE_RESPONSE_S);
-  const bool coastToGoal=dx*measuredX+dy*measuredY>0 && predictedError<=navigation_config::POSITION_TOLERANCE_MM;
-  if (leg_+1==route_.size() && (positionError<=navigation_config::POSITION_TOLERANCE_MM || coastToGoal) &&
+  if (leg_+1==route_.size() && positionError<=navigation_config::POSITION_TOLERANCE_MM &&
       headingError<=heading_control_config::HEADING_TOLERANCE_RAD) {
     if (requireSettledHeading_) BeginHeadingCheck();
     else BeginStoppedReference(input,goalWall_[0],goalWall_[1]);

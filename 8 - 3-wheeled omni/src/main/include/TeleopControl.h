@@ -676,11 +676,11 @@ class WheelDriveController {
     // bounded late sample, rebaseline only this speed/direction monitor so
     // accumulated counts are not divided by a fictitious 20 ms interval.
     if (!fault_ && Finite(dt) && dt>wheel_drive_config::MAX_SAMPLE_S && dt<=localization_config::AUTO_MAX_SAMPLE_GAP_S) {
-      Reset(); Update(desired,counts,localization_config::CONTROL_PERIOD_S,maxOutput);
-    } else Update(desired,counts,dt,maxOutput);
+      Reset(); Update(desired,counts,localization_config::CONTROL_PERIOD_S,maxOutput,true);
+    } else Update(desired,counts,dt,maxOutput,true);
   }
   constexpr void Reset() { *this=WheelDriveController{}; }
-  constexpr void Update(const double (&desired)[3],const double (&counts)[3],double dt,double maxOutput) {
+  constexpr void Update(const double (&desired)[3],const double (&counts)[3],double dt,double maxOutput,bool autonomous=false) {
     if (fault_) return;
     if (!Finite(dt) || dt<=0 || dt>wheel_drive_config::MAX_SAMPLE_S ||
         !Finite(maxOutput) || maxOutput<=0 || maxOutput>1) {
@@ -710,8 +710,10 @@ class WheelDriveController {
         }
         measured_[i]+=alpha*(measured-measured_[i]); previousCounts_[i]=counts[i];
       }
-      // Suppress numerical tangent residuals for deliberately stationary wheels.
-      target_[i]=Abs(desired[i])<=wheel_drive_config::ZERO_SPEED_MMPS?0:desired[i]*scale;
+      // Auto ramps start their intended wheels together. The displayed-speed
+      // zero threshold must not discard a 1:2 ramp's slower wheels individually.
+      const double neutral=autonomous?wheel_drive_config::COMMAND_STOP_MMPS:wheel_drive_config::ZERO_SPEED_MMPS;
+      target_[i]=Abs(desired[i])<=neutral?0:desired[i]*scale;
       wanted[i]=target_[i]==0?0:desired[i]/denominator;
     }
     if (!baseline_ || observe) sampleElapsed_=0;

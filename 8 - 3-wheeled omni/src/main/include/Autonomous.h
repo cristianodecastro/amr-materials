@@ -110,7 +110,7 @@ class HeadingMotionControl {
       double deadband=heading_control_config::HOLD_HEADING_DEADBAND_RAD,
       double gain=navigation_config::HEADING_KP,
       double maxYaw=heading_control_config::HOLD_HEADING_MAX_YAW_RADPS,double minYaw=0,
-      double ki=navigation_config::HEADING_KI);
+      double ki=navigation_config::HEADING_KI,double acceleration=heading_control_config::HOLD_YAW_ACCEL_RADPS2);
   std::string CheckFeedback(double previousRequest,double measuredYaw,double dt);
   double FeedbackRequest() const { return lastRequest_; }
   double FeedbackMeasured() const { return lastMeasured_; }
@@ -162,6 +162,32 @@ struct PoseInitialization {
   RobotPose areaPose={0,0,0}; // approximate region, for choosing wall-facing rays only
   bool seedPosition=false; // explicit known placement, never an arrival reference
 };
+// Autonomous position I only: no clamp, saturation freeze or reversal reset.
+// Task/leg changes, stopping and invalid control intervals reset this state.
+class UnclampedPositionIntegral {
+ public:
+  constexpr void Reset() { errorSeconds_=0; }
+  constexpr double Request(double error,double dt) {
+    errorSeconds_+=error*dt;
+    return navigation_config::POSITION_KP*error+navigation_config::POSITION_KI*errorSeconds_;
+  }
+  constexpr double ErrorSeconds() const { return errorSeconds_; }
+ private:
+  double errorSeconds_=0;
+};
+namespace navigation_detail {
+constexpr ArenaPoint LimitSpeed(ArenaPoint request,double maximum,double minimum=0) {
+  const double magnitude=std::hypot(request.x,request.y);
+  if (magnitude<=wheel_drive_config::COMMAND_STOP_MMPS || maximum<=0) return {0,0};
+  const double speed=std::min(maximum,std::max(minimum,magnitude));
+  return {request.x*speed/magnitude,request.y*speed/magnitude};
+}
+constexpr ArenaPoint RampVelocity(ArenaPoint previous,ArenaPoint requested,double maximumChange) {
+  const double dx=requested.x-previous.x,dy=requested.y-previous.y,change=std::hypot(dx,dy);
+  const double fraction=change>0?std::min(1.0,std::max(0.0,maximumChange)/change):1;
+  return {previous.x+fraction*dx,previous.y+fraction*dy};
+}
+}
 // Editable pose route with optional range-based XY odometry support.
 class GoalNavigationRoutine {
  public:
@@ -171,7 +197,9 @@ class GoalNavigationRoutine {
   bool InitializePose(const PoseInitialization& settings);
   bool StartGoal(RobotPose goal,const NavigationInput& in,const std::vector<RobotPose>& intermediates={},
       double wallXMM=-1,double wallYMM=-1,bool requireSettledHeading=false);
-  bool StartHeadingAlignment(double headingRad,const NavigationInput& in);
+  bool StartHeadingAlignment(double headingRad,const NavigationInput& in,
+      double maxYaw=navigation_config::MAX_YAW_RATE_RADPS,
+      double acceleration=heading_control_config::HOLD_YAW_ACCEL_RADPS2);
   bool BeginStoppedReference(const NavigationInput& in,double wallXMM,double wallYMM);
   bool NeedsPositionCorrection() const { return state_==State::CorrectionReady; }
   void ConfirmPositionCorrection(); // called only after localization committed XY and optional yaw
@@ -238,6 +266,8 @@ class GoalNavigationRoutine {
   bool transitHeadingActive_=false;
   bool finalToleranceActive_=false;
   bool requireSettledHeading_=false,alignmentOnly_=false;
+  double alignmentMaxYaw_=navigation_config::MAX_YAW_RATE_RADPS;
+  double alignmentYawAccel_=heading_control_config::HOLD_YAW_ACCEL_RADPS2;
   double transitHeadingTarget_=0;
   double carriedHeading_=0,worldVX_=0,worldVY_=0;
   struct PoseSample { double time; RobotPose pose; };
@@ -258,14 +288,14 @@ class GoalNavigationRoutine {
   bool initialHeadingPending_=false,poseResetPending_=false,initialUseArea_=false,initialSeedPosition_=false;
   RobotPose initialArea_={0,0,0};
   HeadingMotionControl heading_;
-  IntegralCorrection xyIntegral_[2];
+  UnclampedPositionIntegral xyIntegral_[2];
   std::string status_="Enable Autonomous, then Run to initialize and follow the route";
   std::string initializationStatus_="Run initializes from the configured starting placement";
   std::string wallStatus_="Encoders + gyro; ranges support XY when usable";
 };
 
 
-// Operator-started constant-speed body-right search with shared heading control.
+// Operator-started, encoder-measured body-right advances with stopped Cobra checks.
 class TapeSearchController {
  public:
   enum class State { Idle, Approaching, AligningHeading, Settling, Complete, Aborted, Fault };
@@ -295,6 +325,11 @@ class TapeSearchController {
   static constexpr bool RetainsTape(const double (&volts)[4],bool valid) {
     return AboveThreshold(volts,position_driver_config::CENTER_HOLD_MIN_V,valid);
   }
+  static constexpr bool SeesTape(const double (&volts)[4],bool valid) {
+    if (!AboveThreshold(volts,0,valid)) return false;
+    for (double value:volts) if (value>=position_driver_config::CENTER_DETECT_MIN_V) return true;
+    return false;
+  }
   static constexpr ArenaPoint RightwardRequest(double speed) {
     // ROBOT components: +forward, +left. Right is negative left at every heading.
     return {0,-std::max(0.0,speed)};
@@ -302,10 +337,13 @@ class TapeSearchController {
  private:
   void Fail(const std::string& reason);
   RobotPose startPose_{0,0,0};
+  RobotPose stepPose_{0,0,0};
   HeadingMotionControl heading_;
+  UnclampedPositionIntegral stepIntegral_;
   StoppedPoseWindow stoppedPose_;
   State state_=State::Idle;
   double started_=0,activeTime_=0,travel_=0,forward_=0,left_=0,yaw_=0;
-  double centeredSince_=-1,verifySince_=-1;
+  double speed_=0,stepDistance_=0,settleStarted_=0,centeredSince_=-1;
+  bool tapeCandidate_=false;
   std::string status_="Not started";
 };

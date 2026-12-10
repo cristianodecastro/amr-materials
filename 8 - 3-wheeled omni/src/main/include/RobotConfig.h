@@ -26,9 +26,18 @@ static constexpr bool SET_INITIAL_HEADING=true; // false keeps the current gyro 
 static constexpr Waypoint ROUTE[]={WEST_CLEARANCE,STORAGE_LEFT,TAPE_STORAGE_1};
 static constexpr unsigned ROUTE_COUNT=sizeof(ROUTE)/sizeof(ROUTE[0]);
 // After ROUTE, wait for Next task before scanning and centring on tape.
-// Constant requested robot-right tape speed (mm/s). Raise to seek faster.
-// Shared wheel output limits/PWM floors still apply; heading uses navigation gains.
-static constexpr double SCAN_SPEED_MMPS=60;
+// Tape uses short robot-right position advances with the same XY PI gains.
+// These cap/ramp the request; every active wheel still uses the global PWM floor.
+static constexpr double SCAN_SPEED_MMPS=30;
+// Requested tape acceleration (mm/s^2); lower makes each advance start more gently.
+static constexpr double SCAN_ACCEL_MMPS2=30;
+// Encoder-measured advance before stopping to inspect fresh Cobra readings.
+static constexpr double SCAN_STEP_MM=5;
+// Smaller advances once at least one channel sees black.
+static constexpr double SCAN_FINE_STEP_MM=2;
+// Tape heading adjustments happen between advances, using normal heading gains.
+static constexpr double SCAN_MAX_YAW_RATE_DPS=3;
+static constexpr double SCAN_YAW_ACCEL_DPS2=6;
 static constexpr double SCAN_MAX_TRAVEL_MM=300,SCAN_TIMEOUT_S=20;
 // All four channels at/above this voltage trigger an immediate stop. Lowering
 // catches tape sooner; 4.5 V avoids requiring the former ~4.948 V near saturation.
@@ -39,12 +48,11 @@ static constexpr double CENTER_HOLD_MIN_V=4.30;
 // Fresh retained readings must persist this long while stopped and aligned (s).
 // Completion also requires all channels back at CENTER_DETECT_MIN_V or higher.
 static constexpr double CENTER_SETTLE_S=0.30;
-// Maximum verification time AFTER motion settles AND heading is in tolerance (s).
-// If tape was lost, stay stopped instead of resuming blindly past the line.
-static constexpr double CENTER_VERIFY_TIMEOUT_S=1.0;
 static_assert(CENTER_HOLD_MIN_V>0 && CENTER_HOLD_MIN_V<CENTER_DETECT_MIN_V && CENTER_DETECT_MIN_V<=5 &&
-    CENTER_VERIFY_TIMEOUT_S>CENTER_SETTLE_S,"Tape voltage thresholds and verification time must be ordered");
-static_assert(SCAN_SPEED_MMPS>0 && SCAN_MAX_TRAVEL_MM>0 && SCAN_TIMEOUT_S>0 && CENTER_SETTLE_S>0,
+    CENTER_SETTLE_S>0,"Tape voltage thresholds and verification time must be valid");
+static_assert(SCAN_SPEED_MMPS>0 && SCAN_ACCEL_MMPS2>0 && SCAN_STEP_MM>0 && SCAN_FINE_STEP_MM>0 &&
+    SCAN_FINE_STEP_MM<=SCAN_STEP_MM && SCAN_MAX_YAW_RATE_DPS>0 && SCAN_YAW_ACCEL_DPS2>0 &&
+    SCAN_MAX_TRAVEL_MM>0 && SCAN_TIMEOUT_S>0,
     "Tape approach speed, travel/time bounds and verification interval must be positive");
 // Automatic follow-up after centring: retreat first, then lower the lift.
 static constexpr double BACKWARD_AFTER_TAPE_MM=150,LIFT_AFTER_TAPE_MM=10;
@@ -59,10 +67,10 @@ static constexpr double BACKWARD_AFTER_TAPE_MM=150,LIFT_AFTER_TAPE_MM=10;
 // Speed/PWM caps, minimum duties, ramps and tolerances remain in their named
 // sections below; a gain cannot override those limits or the drive PWM floor.
 // KI multiplies accumulated error * control-interval seconds. Increasing it addresses
-// persistent error more strongly, but too much can cause overshoot. Each loop
-// has an I contribution limit and saturation protection. KI=0 disables its I.
-// I state resets on stop, target changes, reaching tolerance, invalid data or
-// error reversal. Integral terms affect motor requests, never the gyro angle.
+// persistent error more strongly, but too much can cause overshoot. XY I has
+// no cap or saturation freeze; heading/lift retain their bounded I policies.
+// XY I resets on stop, task/leg changes, tolerance or invalid control data.
+// Integral terms affect motor requests, never the gyro angle.
 // ============================================================================
 
 // AUTONOMOUS XY AND HEADING: route travel, final approach, tape heading, retreat.
@@ -71,8 +79,7 @@ namespace navigation_config {
 static constexpr double POSITION_KP=1.5;
 // XY error accumulation (1/s^2); raise for persistent error, at risk of overshoot.
 static constexpr double POSITION_KI=0.02;
-// Maximum XY integral contribution (mm/s); lower to limit stored correction.
-static constexpr double POSITION_I_LIMIT_MMPS=10;
+// XY integral is intentionally unlimited, including while speed is capped.
 
 // Angle-error gain (1/s); lower for gentler turning, higher for stronger turning.
 static constexpr double HEADING_KP=1.0;
@@ -129,10 +136,10 @@ static constexpr double ACCEL_BIAS_TRACK_TAU_S=0.75;
 static constexpr double YAW_AHRS_CORRECTION=0.25;
 }
 static_assert(navigation_config::POSITION_KP>0 && navigation_config::POSITION_KI>=0 &&
-    navigation_config::POSITION_I_LIMIT_MMPS>0 && navigation_config::HEADING_KP>0 &&
+    navigation_config::HEADING_KP>0 &&
     navigation_config::HEADING_KI>=0 && navigation_config::HEADING_I_LIMIT_DPS>0 &&
     lift_config::POSITION_KP>0 && lift_config::POSITION_KI>=0 && lift_config::POSITION_I_LIMIT_OUTPUT>0,
-    "PI gains need KP > 0, KI >= 0 and positive integral contribution limits");
+    "PI gains need KP > 0, KI >= 0; heading/lift need positive I limits");
 // ====================== END CONTROLLER GAINS AND FILTERS =====================
 
 // Measured centre-to-outside distances, independent of wheel/sensor offsets.
@@ -356,9 +363,8 @@ static constexpr double STOP_POSE_HEADING_EPS_DEG=0.10;
 // Prefer the most perpendicular consistent beam. Moving assistance keeps its
 // stricter REFERENCE_MIN_COMPONENT below. No forced turn occurs during capture.
 static constexpr double STOP_REFERENCE_MIN_COMPONENT=0.70;
-// Only the heading tolerance tightens in the final window. Translation has the
-// same cap and acceleration, with a continuous physical stopping envelope.
-static constexpr double FINAL_BRAKE_RESPONSE_S=0.18;
+// Footprint protection only; XY position control has no predictive braking term.
+static constexpr double CLEARANCE_RESPONSE_S=0.18;
 // TRANSLATION
 static constexpr double SPEED_MMPS=350,ACCEL_MMPS2=300;
 // TRANSIT HEADING: hysteresis prevents repeated small corrections.
@@ -376,7 +382,6 @@ static constexpr double TRANSIT_HEADING_RELEASE_RAD=TRANSIT_HEADING_RELEASE_DEG*
 static constexpr double INTERMEDIATE_POSITION_TOLERANCE_MM=25,MIN_PASS_SPEED_MMPS=120;
 static constexpr double INTERMEDIATE_HEADING_TOLERANCE_DEG=10;
 static constexpr double INTERMEDIATE_HEADING_TOLERANCE_RAD=INTERMEDIATE_HEADING_TOLERANCE_DEG*robot_geometry::PI/180;
-static constexpr double LOOKAHEAD_MM=100,CORNER_BLEND_MM=25;
 static constexpr double MIN_SEGMENT_MM=1;
 static constexpr unsigned MAX_INTERMEDIATE_POINTS=32;
 // Conservative wall association and complementary XY correction, Auto only.
