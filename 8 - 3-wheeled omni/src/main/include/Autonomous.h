@@ -316,7 +316,7 @@ class GoalNavigationRoutine {
 class TapeSearchController {
  public:
   enum class State { Idle, Approaching, Settling, Complete, Aborted, Fault };
-  void Start(const RobotPose& pose,double now);
+  void Start(const RobotPose& pose,double now,double initialLeftDirection=-1);
   void Update(const MotionInput& motion,const LineReading& line,bool valid,double stamp,bool stationary);
   void Abort();
   State GetState() const { return state_; }

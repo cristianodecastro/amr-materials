@@ -34,7 +34,7 @@ class LiftController {
   }
   constexpr void ObserveEncoder(bool stopped,bool upper,bool lower,double count,double now) {
     if (Finite(count) && Finite(now) && !(upper && lower)) {
-      if (Observe(lower,stopped,count,now,lowerStable_,lowerRaw_,haveLower_)) upperAnchor_=false;
+      if (Observe(lower,stopped,count,now,lowerStable_,lowerRaw_,haveLower_)) { upperAnchor_=false; lowerInferred_=false; }
       if (Observe(upper,stopped,count,now,upperStable_,upperRaw_,haveUpper_)) upperAnchor_=true;
       previousObservedCount_=count;
     } else lowerStable_=upperStable_=-1;
@@ -43,7 +43,7 @@ class LiftController {
   constexpr int Direction() const { return output_>0?1:(output_<0?-1:0); }
   constexpr const char* Status() const { return status_; }
   constexpr bool HasLowerReference() const { return haveLower_; }
-  constexpr bool HasStroke() const { return calibratedStroke_>0 || (haveLower_ && haveUpper_ && upperRaw_>lowerRaw_); }
+  constexpr bool HasStroke() const { return calibratedStroke_>0 || (haveLower_ && !lowerInferred_ && haveUpper_ && upperRaw_>lowerRaw_); }
   constexpr double FromBottom(double raw) const { return haveLower_?raw-lowerRaw_:-1; }
   constexpr double HeightMM(double raw) const {
     if (!haveLower_) return -1;
@@ -55,6 +55,15 @@ class LiftController {
   }
   constexpr double StrokeCounts() const { return calibratedStroke_>0?calibratedStroke_:(HasStroke()?upperRaw_-lowerRaw_:-1); }
   constexpr void SetCalibratedStroke(double counts) { if (Finite(counts) && counts>0) calibratedStroke_=counts; }
+  constexpr void ReferenceUpper(double raw) {
+    if (!Finite(raw)) return;
+    upperRaw_=raw; haveUpper_=true; upperAnchor_=true;
+    if (!haveLower_ || lowerInferred_) {
+      // The short startup cycle does not visit bottom. Use the user-measured
+      // 3806-count course for the numeric zero without claiming a new stroke measurement.
+      lowerRaw_=raw-lift_config::FULL_STROKE_COUNTS; haveLower_=true; lowerInferred_=true;
+    }
+  }
  private:
   static constexpr bool Finite(double x) { return x==x && x>-1e15 && x<1e15; }
   constexpr bool Observe(bool pressed,bool stopped,double raw,double now,double& since,double& reference,bool& known) {
@@ -65,7 +74,7 @@ class LiftController {
   }
   double output_=0,calibratedStroke_=-1;
   double lowerRaw_=0,upperRaw_=0,lowerStable_=-1,upperStable_=-1,previousObservedCount_=0;
-  bool blockedUp_=false,blockedDown_=false,haveLower_=false,haveUpper_=false,upperAnchor_=false;
+  bool blockedUp_=false,blockedDown_=false,haveLower_=false,haveUpper_=false,upperAnchor_=false,lowerInferred_=false;
   const char* status_="Lift stopped";
 };
 
@@ -191,14 +200,15 @@ class LiftPositionController {
   int blockedJog_=0;
   const char* status_="Lift stopped";
 };
-// Nonblocking calibration: home at bottom, measure one upward stroke, finish at top.
+// Constant-PWM calibration: full bottom/top home, or the automatic upper-switch shortcut.
 class LiftStrokeCalibration {
  public:
-  enum class State { Idle,SeekBottom,BottomSettle,Up,TopSettle,Done,Stopped };
-  constexpr bool Start(double now) {
+  enum class State { Idle,SeekBottom,BottomSettle,TopBackoff,BackoffSettle,Up,TopSettle,Done,Stopped };
+  constexpr bool Start(double now,bool fromUpper=false) {
     if (Running() || !Finite(now)) return false;
-    strokeCounts_=-1; baseline_=0;
-    Enter(State::SeekBottom,now); status_="Homing down at constant calibration PWM";
+    strokeCounts_=-1; baseline_=0; shortTopCycle_=fromUpper; upperReleased_=false;
+    Enter(fromUpper?State::TopBackoff:State::SeekBottom,now);
+    status_=fromUpper?"Startup upper home: down for configured backoff time":"Homing down at constant calibration PWM";
     return true;
   }
   constexpr void Abort() {
@@ -209,28 +219,42 @@ class LiftStrokeCalibration {
     if (!allowed) { Abort(); return; }
     if (!Finite(raw) || !Finite(now)) { Fail("Calibration stopped: invalid encoder/time"); return; }
     if (upper && lower) { Fail("Calibration stopped: both lift limits pressed"); return; }
-    const bool settling=state_==State::BottomSettle || state_==State::TopSettle;
+    const bool settling=state_==State::BottomSettle || state_==State::BackoffSettle || state_==State::TopSettle;
     const double timeout=settling?lift_config::CALIBRATION_SETTLE_TIMEOUT_S:lift_config::CALIBRATION_TRAVEL_TIMEOUT_S;
     if (now<stateSince_ || now-stateSince_>=timeout) {
       Fail(settling?"Calibration stopped: endpoint did not settle":"Calibration stopped: limit not reached within travel timeout"); return;
     }
-    if (state_==State::SeekBottom && lower) {
+    if (shortTopCycle_ && !upper) upperReleased_=true;
+    if (state_==State::TopBackoff) {
+      if (lower) {
+        shortTopCycle_=false; // actual bottom contact permits a real full-stroke measurement
+        Enter(State::BottomSettle,now); status_="Bottom limit ended startup backoff early";
+      } else if (now-stateSince_>=lift_config::STARTUP_TOP_BACKOFF_S) {
+        Enter(State::BackoffSettle,now); status_="Startup backoff complete; settling before return";
+      }
+    } else if (state_==State::SeekBottom && lower) {
       Enter(State::BottomSettle,now); status_="Bottom reached; establishing zero";
     } else if (state_==State::Up && upper) {
+      if (shortTopCycle_ && !upperReleased_) { Fail("Upper switch did not release during startup backoff"); return; }
       Enter(State::TopSettle,now); status_="Upper reached; settling encoder";
     } else if (settling) {
-      const bool pressed=state_==State::TopSettle?upper:lower;
+      const bool pressed=state_==State::TopSettle?upper:(state_==State::BottomSettle?lower:true);
       if (!pressed) stableSince_=-1;
       else {
         if (stableSince_<0 || raw!=previousRaw_) stableSince_=now;
         if (now-stableSince_>=lift_config::ENDPOINT_SETTLE_S) {
-          if (state_==State::BottomSettle) {
+          if (state_==State::BottomSettle || state_==State::BackoffSettle) {
+            if (shortTopCycle_ && !upperReleased_) { Fail("Upper switch did not release during startup backoff"); return; }
             baseline_=raw;
-            Enter(State::Up,now); status_="Single upward stroke at constant calibration PWM";
+            Enter(State::Up,now); status_="Returning up at constant calibration PWM";
           } else {
-            const double span=raw-baseline_;
-            if (span<=0) { Fail("Calibration stopped: upward encoder delta must be positive"); return; }
-            strokeCounts_=span; state_=State::Done; status_="Calibration complete at upper limit";
+            if (!shortTopCycle_) {
+              const double span=raw-baseline_;
+              if (span<=0) { Fail("Calibration stopped: upward encoder delta must be positive"); return; }
+              strokeCounts_=span;
+            }
+            state_=State::Done;
+            status_=shortTopCycle_?"Upper limit re-homed; configured course retained":"Calibration complete at upper limit";
           }
         }
       }
@@ -238,9 +262,10 @@ class LiftStrokeCalibration {
     previousRaw_=raw;
   }
   constexpr bool Running() const { return state_==State::SeekBottom || state_==State::BottomSettle ||
-      state_==State::Up || state_==State::TopSettle; }
+      state_==State::TopBackoff || state_==State::BackoffSettle || state_==State::Up || state_==State::TopSettle; }
   constexpr bool Complete() const { return state_==State::Done; }
-  constexpr int Direction() const { return state_==State::Up?1:(state_==State::SeekBottom?-1:0); }
+  constexpr bool UpperHomeOnly() const { return Complete() && shortTopCycle_; }
+  constexpr int Direction() const { return state_==State::Up?1:((state_==State::SeekBottom || state_==State::TopBackoff)?-1:0); }
   constexpr double StrokeCounts() const { return Complete()?strokeCounts_:-1; }
   constexpr const char* Status() const { return status_; }
  private:
@@ -249,6 +274,7 @@ class LiftStrokeCalibration {
   constexpr void Fail(const char* status) { state_=State::Stopped; status_=status; }
   State state_=State::Idle;
   double strokeCounts_=-1,baseline_=0,previousRaw_=0,stateSince_=0,stableSince_=-1;
+  bool shortTopCycle_=false,upperReleased_=false;
   const char* status_="Calibration not started";
 };
 // Keep each button's press independent. Held buttons produce one action, not

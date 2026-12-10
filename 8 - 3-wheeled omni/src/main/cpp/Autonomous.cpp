@@ -57,11 +57,11 @@ std::string HeadingMotionControl::CheckFeedback(double previousRequest,double me
   return {};
 }
 
-void TapeSearchController::Start(const RobotPose& pose,double now) {
+void TapeSearchController::Start(const RobotPose& pose,double now,double initialLeftDirection) {
   startPose_=pose; started_=now; activeTime_=travel_=forward_=left_=yaw_=0;
-  centeredSince_=-1; seekDirection_=-1; tapeSeen_=false;
+  centeredSince_=-1; seekDirection_=initialLeftDirection>0?1:-1; tapeSeen_=false;
   state_=State::Approaching; heading_.Reset(); stoppedPose_.Reset();
-  status_="Tape: continuous robot-right seek with XY/yaw correction";
+  status_=seekDirection_<0?"Tape: continuous robot-right seek":"Tape: continuous robot-left seek";
 }
 void TapeSearchController::Abort() {
   state_=State::Aborted; forward_=left_=yaw_=0;
@@ -117,7 +117,7 @@ void TapeSearchController::Update(const MotionInput& m,const LineReading& line,b
   const double balance=LateralBalance(line.volts);
   if (tapeSeen_ && balance>position_driver_config::SCAN_BALANCE_DEADBAND) seekDirection_=1;
   else if (tapeSeen_ && balance<-position_driver_config::SCAN_BALANCE_DEADBAND) seekDirection_=-1;
-  // Seek right initially. Once tape is seen, its left/right reflectance directs
+  // Seek in the storage's configured direction. Once seen, reflectance directs
   // continuous lateral recovery, including after translation/yaw moves it off-line.
   const double speed=tapeSeen_?position_driver_config::SCAN_ALIGNMENT_SPEED_MMPS:position_driver_config::SCAN_SPEED_MMPS;
   const double wantedLeft=onTape?0:seekDirection_*speed;
@@ -132,5 +132,5 @@ void TapeSearchController::Update(const MotionInput& m,const LineReading& line,b
     heading_.Reset(); stoppedPose_.Reset(); centeredSince_=-1;
     status_="Tape: candidate aligned; starting final stopped confirmation";
   } else status_=tapeSeen_?"Tape: continuous position/yaw recovery until all four channels confirm":
-      "Tape: continuous robot-right seek and heading correction";
+      (seekDirection_<0?"Tape: continuous robot-right seek and heading correction":"Tape: continuous robot-left seek and heading correction");
 }

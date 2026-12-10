@@ -188,6 +188,50 @@ constexpr bool LiftCalibrationHomesThenRisesExactlyOnce() {
   return c.Complete() && c.Direction()==0;
 }
 static_assert(LiftCalibrationHomesThenRisesExactlyOnce(),"Calibration homes bottom, makes one upward stroke, and finishes stopped at top");
+constexpr bool StartupUpperHomeUsesTimedBackoff() {
+  LiftStrokeCalibration c;
+  const double end=lift_config::STARTUP_TOP_BACKOFF_S;
+  if (!c.Start(0,true) || c.Direction()!=-1) return false;
+  c.Update(true,true,false,1000,0.02);
+  c.Update(true,false,false,900,end-0.01);
+  if (c.Direction()!=-1) return false;
+  c.Update(true,false,false,900,end);
+  if (c.Direction()!=0 || c.Complete()) return false;
+  c.Update(true,false,false,900,end+0.02);
+  c.Update(true,false,false,900,end+0.02+lift_config::ENDPOINT_SETTLE_S+0.01);
+  if (c.Direction()!=1) return false;
+  c.Update(true,true,false,1000,end+0.5);
+  if (c.Direction()!=0) return false;
+  c.Update(true,true,false,1000,end+0.52);
+  c.Update(true,true,false,1000,end+0.52+lift_config::ENDPOINT_SETTLE_S+0.01);
+  if (!c.Complete() || !c.UpperHomeOnly() || c.StrokeCounts()!=-1 || c.Direction()!=0) return false;
+  LiftController lift;
+  lift.ReferenceUpper(1000);
+  if (!lift.HasLowerReference() || lift.HeightMM(1000)!=lift_config::TRAVEL_MM || lift.HasStroke()) return false;
+  if (std::fabs(lift.HeightMM(900)-(lift_config::TRAVEL_MM-100*lift_config::MM_PER_ENCODER_COUNT))>1e-9) return false;
+  // A real lower contact replaces the inferred zero and permits a measured span.
+  const double bottom=1000-lift_config::FULL_STROKE_COUNTS;
+  lift.ObserveEncoder(true,false,true,bottom,4);
+  lift.ObserveEncoder(true,false,true,bottom,4+lift_config::ENDPOINT_SETTLE_S+0.01);
+  if (!lift.HasStroke() || lift.HeightMM(bottom)!=0) return false;
+  c.Start(5,true); c.Update(false,false,false,900,5.02);
+  return !c.Running() && c.Direction()==0;
+}
+static_assert(StartupUpperHomeUsesTimedBackoff(),"Upper-start Auto calibration backs off for the configured time, returns to top, anchors 200mm and never invents a measured full stroke");
+constexpr bool StartupBackoffRespectsAnEarlyLowerLimit() {
+  LiftStrokeCalibration c;
+  c.Start(0,true); c.Update(true,true,false,1000,0.02);
+  c.Update(true,false,true,0,0.2);
+  if (c.Direction()!=0) return false;
+  c.Update(true,false,true,0,0.22);
+  c.Update(true,false,true,0,0.22+lift_config::ENDPOINT_SETTLE_S+0.01);
+  if (c.Direction()!=1) return false;
+  c.Update(true,true,false,3806,0.6);
+  c.Update(true,true,false,3806,0.62);
+  c.Update(true,true,false,3806,0.62+lift_config::ENDPOINT_SETTLE_S+0.01);
+  return c.Complete() && !c.UpperHomeOnly() && c.StrokeCounts()==3806 && c.Direction()==0;
+}
+static_assert(StartupBackoffRespectsAnEarlyLowerLimit(),"The lower switch stops timed backoff early; a real bottom/top cycle can still measure its full stroke");
 constexpr bool CalibratedStrokeSurvivesStop() {
   LiftController c;
   c.SetCalibratedStroke(1000.5); c.Stop(); c.SetCalibratedStroke(-1);
@@ -493,9 +537,21 @@ constexpr bool TapeCenterAndRetreatGeometry() {
   return true;
 }
 static_assert(TapeCenterAndRetreatGeometry(),"Only the fresh full-black pattern finishes tape; partial tape guides recovery, and retreat stays robot-relative");
-static_assert(position_driver_config::BACKWARD_AFTER_TAPE_MM>0 &&
-    position_driver_config::LIFT_AFTER_TAPE_MM>=0 && position_driver_config::LIFT_AFTER_TAPE_MM<=lift_config::TRAVEL_MM,
-    "Tape follow-up distance and lift height must be within their physical configuration");
+static_assert(position_driver_config::BACKWARD_AFTER_TAPE_MM==150,
+    "Each storage tape task retreats 150 mm without an automatic Z target");
+constexpr bool BothStorageTapeTasksAreMirrored() {
+  using namespace position_driver_config;
+  if (TapeSeekDirection(TAPE_STORAGE_1)!=-1 || TapeSeekDirection(TAPE_STORAGE_3)!=1 ||
+      TapeSeekDirection(DELIVERY_SLOTS_RIGHT)!=0 || TapeSeekDirection(DELIVERY_SLOTS_LEFT)!=0) return false;
+  const double a=TAPE_STORAGE_1.headingDeg*robot_geometry::PI/180,b=TAPE_STORAGE_3.headingDeg*robot_geometry::PI/180;
+  const double x1=-std::cos(a)*TapeSeekDirection(TAPE_STORAGE_1),y1=-std::sin(a)*TapeSeekDirection(TAPE_STORAGE_1);
+  const double x3=-std::cos(b)*TapeSeekDirection(TAPE_STORAGE_3),y3=-std::sin(b)*TapeSeekDirection(TAPE_STORAGE_3);
+  if (std::fabs(x1)>1e-9 || std::fabs(x3)>1e-9 || y1>=0 || y3>=0) return false;
+  const auto retreat1=navigation_detail::BackwardGoal({TAPE_STORAGE_1.xMM,TAPE_STORAGE_1.yMM,a},BACKWARD_AFTER_TAPE_MM);
+  const auto retreat3=navigation_detail::BackwardGoal({TAPE_STORAGE_3.xMM,TAPE_STORAGE_3.yMM,b},BACKWARD_AFTER_TAPE_MM);
+  return std::fabs(retreat1.x_MM-350)<1e-9 && std::fabs(retreat3.x_MM-1650)<1e-9;
+}
+static_assert(BothStorageTapeTasksAreMirrored(),"Only ST1/ST3 run tape tasks; their initial searches and 150mm backward retreats are physically mirrored");
 
 constexpr bool MeasuredFootprintAndLeftCorridorFit() {
   const double eastHeading=-robot_geometry::PI/2;

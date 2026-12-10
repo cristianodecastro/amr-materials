@@ -27,6 +27,7 @@ static constexpr Waypoint DELIVERY_SLOTS_RIGHT={"DLR - Delivery slots right",170
 static constexpr Waypoint DELIVERY_SLOTS_LEFT=Mirrored(DELIVERY_SLOTS_RIGHT,"DLL - Delivery slots left");
 
 // Clearance turn poses are 50 mm below their previous Y=900 row.
+// Court test: heading can lag during cross-court travel; keep this policy until explicitly retuned.
 static constexpr double CLEARANCE_HEADING_TOLERANCE_DEG=10;
 static constexpr Waypoint LEFT_CLEARANCE={"Left clearance",270,850,-90,false,0,-1,false,CLEARANCE_HEADING_TOLERANCE_DEG};
 static constexpr Waypoint RIGHT_CLEARANCE=Mirrored(LEFT_CLEARANCE,"Right clearance");
@@ -51,7 +52,18 @@ static constexpr Waypoint ROUTE[]={
     LEFT_CROSSING,Facing(RIGHT_CROSSING,-90),RIGHT_DELIVERY_APPROACH,
     RIGHT_CLEARANCE,RIGHT_STORAGE_APPROACH,TAPE_STORAGE_3};
 static constexpr unsigned ROUTE_COUNT=sizeof(ROUTE)/sizeof(ROUTE[0]);
-// After ROUTE, wait for Next task before scanning and centring on tape.
+// Storage tasks run on arrival, then retreat before continuing ROUTE.
+// initialLeftDirection: -1=robot-right; +1=robot-left. The mirrored search
+// approaches the corresponding tape from the same arena side at ST1 and ST3.
+struct TapeTask { Waypoint position; double initialLeftDirection; };
+static constexpr TapeTask TAPE_TASKS[]={{TAPE_STORAGE_1,-1},{TAPE_STORAGE_3,1}};
+static constexpr bool AUTO_START_TAPE_TASKS=true; // false retains the Next task button at each storage
+constexpr double TapeSeekDirection(const Waypoint& position) {
+  for (const auto& task:TAPE_TASKS)
+    if (position.xMM==task.position.xMM && position.yMM==task.position.yMM && position.headingDeg==task.position.headingDeg)
+      return task.initialLeftDirection;
+  return 0; // no tape task at delivery/clearance positions
+}
 // Tape seeking is continuous; Cobra feedback corrects lateral position.
 // These cap/ramp the request; every active wheel still uses the global PWM floor.
 static constexpr double SCAN_SPEED_MMPS=30;
@@ -78,8 +90,8 @@ static_assert(SCAN_SPEED_MMPS>0 && SCAN_ACCEL_MMPS2>0 && SCAN_ALIGNMENT_SPEED_MM
     SCAN_MAX_YAW_RATE_DPS>0 && SCAN_YAW_ACCEL_DPS2>0 &&
     SCAN_MAX_TRAVEL_MM>0 && SCAN_TIMEOUT_S>0,
     "Tape approach speed, travel/time bounds and verification interval must be positive");
-// Automatic follow-up after centring: retreat first, then lower the lift.
-static constexpr double BACKWARD_AFTER_TAPE_MM=150,LIFT_AFTER_TAPE_MM=10;
+// Retreat relative to robot heading after final tape confirmation; Z stays unchanged.
+static constexpr double BACKWARD_AFTER_TAPE_MM=150;
 }
 
 // ============================================================================
@@ -106,9 +118,9 @@ static constexpr double POSITION_KI=0.02;
 // XY integral is intentionally unlimited, including while speed is capped.
 
 // Angle-error gain (1/s); lower for gentler turning, higher for stronger turning.
-static constexpr double HEADING_KP=1.0;
-// Heading integral gain (1/s^2); 0 isolates angle P. Former value: 0.02.
-static constexpr double HEADING_KI=0;
+static constexpr double HEADING_KP=0.5;
+// Heading error accumulation (1/s^2); higher removes persistent error but can overshoot.
+static constexpr double HEADING_KI=0.01;
 // Heading integral cap (deg/s); increasing matters only when HEADING_KI > 0.
 static constexpr double HEADING_I_LIMIT_DPS=10;
 // Derived integral cap in rad/s; tune HEADING_I_LIMIT_DPS, not this conversion.
@@ -271,6 +283,9 @@ static constexpr double UP_OUTPUT=0.40;
 static constexpr double DOWN_OUTPUT=0.30;
 // Calibration only: one seek to bottom, then one full upward stroke.
 static constexpr double CALIBRATION_UP_OUTPUT=0.28,CALIBRATION_DOWN_OUTPUT=0.2;
+// Automatic startup from an already pressed upper switch: short down/up re-home.
+static constexpr double STARTUP_TOP_BACKOFF_S=1.5;
+static_assert(STARTUP_TOP_BACKOFF_S>0,"Startup top backoff duration must be positive");
 static_assert(CALIBRATION_UP_OUTPUT>0 && CALIBRATION_UP_OUTPUT<=1 &&
               CALIBRATION_DOWN_OUTPUT>0 && CALIBRATION_DOWN_OUTPUT<=1,
               "Calibration duties must be above zero and at most 1.0");
@@ -354,7 +369,7 @@ static constexpr double COBRA_TAPE_V[4]={4.997559,4.997559,4.997559,4.997559};
 }
 
 namespace heading_control_config {
-static constexpr double FINAL_HEADING_TOLERANCE_DEG=0.15;
+static constexpr double FINAL_HEADING_TOLERANCE_DEG=0.85;
 static constexpr double HEADING_TOLERANCE_RAD=FINAL_HEADING_TOLERANCE_DEG*robot_geometry::PI/180;
 static constexpr double STATIONARY_SPEED_MMPS=8,STATIONARY_YAW_DPS=0.5;
 static constexpr double HOLD_HEADING_DEADBAND_DEG=FINAL_HEADING_TOLERANCE_DEG;

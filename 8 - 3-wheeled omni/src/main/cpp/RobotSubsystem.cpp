@@ -167,9 +167,6 @@ void RobotSubsystem::UpdateLift(double now) {
   if (stop) liftAutoStop_.SetBoolean(false);
   if (calibrate) liftCalibrate_.SetBoolean(false);
   if (go) liftGoHeight_.SetBoolean(false);
-  const bool sequenceOwnsLift=positionStage_==PositionStage::Lowering;
-  if (sequenceOwnsLift && (stop || go || up || down))
-    StopPositionDriver("Position sequence cancelled by manipulator command");
   if (!allowed || stop || (up && down) || (calibrate && (up || down || go))) {
     StopAutonomousLift(); return;
   }
@@ -180,6 +177,7 @@ void RobotSubsystem::UpdateLift(double now) {
   if (liftCalibration_.Running()) {
     liftCalibration_.Update(allowed,upper,lower,raw,now);
     if (liftCalibration_.Complete()) {
+      if (liftCalibration_.UpperHomeOnly()) lift_.ReferenceUpper(raw);
       lift_.SetCalibratedStroke(liftCalibration_.StrokeCounts()); // diagnostic span only; mm scale stays 200/3806
       // The single upward stroke already reached the top; keep the displayed
       // default target at 200 mm without scheduling another traverse.
@@ -366,7 +364,7 @@ void RobotSubsystem::BeginLiftCalibration(double now,bool automatic) {
   liftTargetHeight_.SetDouble(lift_config::DEFAULT_HEIGHT_MM);
   liftPosition_.StopAt(lift_config::DEFAULT_HEIGHT_MM);
   autoLiftStartupActive_=automatic;
-  liftCalibration_.Start(now);
+  liftCalibration_.Start(now,automatic && hardware_.LiftUpperPressed());
 }
 void RobotSubsystem::InitializeManipulatorDashboard() {
   auto& tab=frc::Shuffleboard::GetTab("Manipulator");
@@ -484,7 +482,7 @@ void RobotSubsystem::InitializeNavigationDashboard() {
         " Y="+(start.wallYMM>=0?DisplayWallInput(start.wallYMM):"keep")+
         " H="+(position_driver_config::SET_INITIAL_HEADING?DisplayWallInput(start.headingDeg):"keep");
   }).WithPosition(5,2).WithSize(3,1);
-  tab.AddString("Navigation P8-r70",[this] {
+  tab.AddString("Navigation P8-r71",[this] {
     if (hardware_.HasDriveFault()) return hardware_.GetDriveStatus();
     if (autoLiftStartupActive_) return std::string("First Auto: calibrating lift");
     if (!routineNotice_.empty()) return routineNotice_;
@@ -502,10 +500,9 @@ void RobotSubsystem::InitializeNavigationDashboard() {
   nextTask_.SetBoolean(false); goToGoal_.SetBoolean(false); stopNavigation_.SetBoolean(false);
 }
 bool RobotSubsystem::PositionDriverRunning() const {
-  return positionStage_>=PositionStage::WaitingLift && positionStage_<=PositionStage::Lowering;
+  return positionStage_>=PositionStage::WaitingLift && positionStage_<=PositionStage::Retreat;
 }
 void RobotSubsystem::StopPositionDriver(const std::string& status) {
-  if (positionStage_==PositionStage::Lowering) StopAutonomousLift();
   tapeSearch_.Abort(); positionStage_=PositionStage::Stopped; positionStatus_=status; routineNotice_.clear();
   if (navigation_.IsRunning()) navigation_.Abort();
   hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
@@ -527,7 +524,6 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
   if (nextTask) {
     routineNotice_.clear();
     if (positionStage_==PositionStage::AwaitingTask) {
-      if (!lift_.HasLowerReference()) { StopPositionDriver("Calibrate lift before the tape/lowering task"); return; }
       enter(PositionStage::PreparingTape,"Next task: preparing tape centring");
     } else if (!PositionDriverRunning()) routineNotice_="Press Run to initialize and reach the tape approach first";
   }
@@ -558,8 +554,8 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
     // Set the CONTROL TARGET to the code-defined heading, not a measured
     // coast error. This never resets/overwrites the gyro or odometry angle.
     scanPose.headingRad=robot_geometry::Radians(position_driver_config::ROUTE[activePosition_].headingDeg);
-    tapeSearch_.Start(scanPose,now);
-    enter(PositionStage::Scan,"Critical heading settled; searching robot-right for tape");
+    tapeSearch_.Start(scanPose,now,position_driver_config::TapeSeekDirection(position_driver_config::ROUTE[activePosition_]));
+    enter(PositionStage::Scan,"Critical heading settled; seeking the storage tape");
     return;
   }
   if (positionStage_==PositionStage::WaitingLift) {
@@ -582,7 +578,7 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
   }
   if (positionStage_==PositionStage::Next) {
     if (nextPosition_>=position_driver_config::ROUTE_COUNT) {
-      enter(PositionStage::AwaitingTask,"Position route complete - press Next task to centre on tape");
+      enter(PositionStage::Complete,"Route complete: ST1/ST3 tape tasks and backward retreats finished");
       return;
     }
     // Explicit guide positions are continuous pass-throughs; named task positions
@@ -612,8 +608,12 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
     if (navigation_.GetState()==GoalNavigationRoutine::State::Fault || navigation_.GetState()==GoalNavigationRoutine::State::Aborted) {
       StopPositionDriver(navigation_.Status()); return;
     }
-    if (navigation_.GetState()==GoalNavigationRoutine::State::Complete)
-      enter(PositionStage::Next,std::string(goal.name)+": goal and stopped reference complete");
+    if (navigation_.GetState()==GoalNavigationRoutine::State::Complete) {
+      if (position_driver_config::TapeSeekDirection(goal)!=0) {
+        enter(position_driver_config::AUTO_START_TAPE_TASKS?PositionStage::PreparingTape:PositionStage::AwaitingTask,
+            std::string(goal.name)+": ready for tape seek and backward retreat");
+      } else enter(PositionStage::Next,std::string(goal.name)+": goal and stopped reference complete");
+    }
     return;
   }
   if (positionStage_==PositionStage::Scan) {
@@ -645,14 +645,8 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
       StopPositionDriver(navigation_.Status()); return;
     }
     if (navigation_.GetState()==GoalNavigationRoutine::State::Complete) {
-      if (!SetLiftTargetMM(position_driver_config::LIFT_AFTER_TAPE_MM)) { StopPositionDriver(liftNotice_); return; }
-      enter(PositionStage::Lowering,"Retreat complete; lowering lift to "+DisplayNumber(position_driver_config::LIFT_AFTER_TAPE_MM,0)+" mm");
+      enter(PositionStage::Next,"Tape confirmed and 150 mm retreat complete; continuing route");
     }
-    return;
-  }
-  if (positionStage_==PositionStage::Lowering) {
-    hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
-    if (liftPosition_.Reached()) enter(PositionStage::Complete,"Tape centred; backward move and lift lowering complete");
     return;
   }
   if (positionStage_==PositionStage::FinalReference) {
@@ -677,7 +671,7 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
   if (!cobraFresh || !TapeSearchController::Centered(line_.volts,true) ||
       !navigation_detail::HeadingWithinTolerance(pose.headingRad,robot_geometry::Radians(tapeGoal.headingDeg))) {
     auto target=pose; target.headingRad=robot_geometry::Radians(tapeGoal.headingDeg);
-    tapeSearch_.Start(target,now);
+    tapeSearch_.Start(target,now,position_driver_config::TapeSeekDirection(tapeGoal));
     enter(PositionStage::Scan,"Tape must be confirmed after the last pose/heading correction");
     return;
   }
