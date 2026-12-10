@@ -10,48 +10,68 @@
 // configured pose, then use consistent readings. stop=false is a transit guide.
 // Optional final true requires the critical heading tolerance AFTER coasting.
 namespace position_driver_config {
-static constexpr Waypoint START          ={"Start",             1000, 900,-90,true,    0,1200};
-static constexpr Waypoint STORAGE_LEFT   ={"Storage left",       270,1750,-90,true,    0,2000};
-static constexpr Waypoint STORAGE_RIGHT  ={"Storage right",     1700,1700, 90,true, 2000,2000};
-static constexpr Waypoint DELIVERY_LEFT  ={"Delivery left",      300, 400,  0,true,    0,   0};
-static constexpr Waypoint DELIVERY_RIGHT ={"Delivery right",    1700, 400, 90,true, 2000,   0};
-static constexpr Waypoint TAPE_STORAGE_1 ={"Tape storage 1",    500,1760,-90,true,    0,2000,true};
-static constexpr Waypoint INTERMEDIATE_LEFT ={"Intermediate left", 500,900,-90,false};
-static constexpr Waypoint INTERMEDIATE_RIGHT={"Intermediate right",1500,900,-90,false};
-static constexpr Waypoint WEST_CLEARANCE ={"West clearance",     270, 900,-90,false,   0,  -1};
+// Mirror across X=1000 mm. North-zero/CCW-positive yaw changes sign.
+constexpr Waypoint Mirrored(Waypoint point,const char* name) {
+  return {name,2000-point.xMM,point.yMM,-point.headingDeg,point.stop,
+      point.wallXMM>=0?2000-point.wallXMM:-1,point.wallYMM,point.requireSettledHeading};
+}
+// A crossing may be traversed in either direction without duplicating its XY.
+constexpr Waypoint Facing(Waypoint point,double heading) { point.headingDeg=heading; return point; }
 
-// Choose initial placement and the exact route. No hidden route generation.
+static constexpr Waypoint START={"Start",1000,900,-90,true,0,1200};
+static constexpr Waypoint TAPE_STORAGE_1={"ST1 - Tape storage 1",500,1760,-90,true,0,2000,true};
+static constexpr Waypoint TAPE_STORAGE_3=Mirrored(TAPE_STORAGE_1,"ST3 - Tape storage 3");
+static constexpr Waypoint DELIVERY_SLOTS_RIGHT={"DLR - Delivery slots right",1700,500,90,true,2000,0,true};
+static constexpr Waypoint DELIVERY_SLOTS_LEFT=Mirrored(DELIVERY_SLOTS_RIGHT,"DLL - Delivery slots left");
+
+static constexpr Waypoint LEFT_CLEARANCE={"Left clearance",270,900,-90,false,0,-1};
+static constexpr Waypoint RIGHT_CLEARANCE=Mirrored(LEFT_CLEARANCE,"Right clearance");
+// Stay outside the horizontal wall until at storage Y, then approach on one axis.
+static constexpr Waypoint LEFT_STORAGE_APPROACH={"Left storage approach",LEFT_CLEARANCE.xMM,TAPE_STORAGE_1.yMM,-90,false};
+static constexpr Waypoint RIGHT_STORAGE_APPROACH=Mirrored(LEFT_STORAGE_APPROACH,"Right storage approach");
+// Cross above the lower divider and below the horizontal wall, facing along X.
+static constexpr Waypoint LEFT_CROSSING={"Left crossing",500,900,-90,false};
+static constexpr Waypoint RIGHT_CROSSING=Mirrored(LEFT_CROSSING,"Right crossing");
+// Finish large heading changes below the horizontal wall, away from outer walls.
+static constexpr Waypoint LEFT_DELIVERY_APPROACH={"Left delivery approach",500,DELIVERY_SLOTS_LEFT.yMM,-90,false};
+static constexpr Waypoint RIGHT_DELIVERY_APPROACH=Mirrored(LEFT_DELIVERY_APPROACH,"Right delivery approach");
+
+// Only the four named task poses stop. All intervening guides are pass-through.
 static constexpr Waypoint INITIAL_POSITION=START;
-static constexpr bool SET_INITIAL_HEADING=true; // false keeps the current gyro frame
-static constexpr Waypoint ROUTE[]={WEST_CLEARANCE,STORAGE_LEFT,TAPE_STORAGE_1};
+static constexpr bool SET_INITIAL_HEADING=true;
+static constexpr Waypoint ROUTE[]={
+    LEFT_CLEARANCE,LEFT_STORAGE_APPROACH,TAPE_STORAGE_1,
+    LEFT_STORAGE_APPROACH,LEFT_CLEARANCE,Facing(RIGHT_CROSSING,-90),
+    RIGHT_DELIVERY_APPROACH,DELIVERY_SLOTS_RIGHT,
+    RIGHT_CROSSING,Facing(LEFT_CROSSING,90),LEFT_DELIVERY_APPROACH,DELIVERY_SLOTS_LEFT,
+    LEFT_CROSSING,Facing(RIGHT_CROSSING,-90),RIGHT_DELIVERY_APPROACH,
+    RIGHT_CLEARANCE,RIGHT_STORAGE_APPROACH,TAPE_STORAGE_3};
 static constexpr unsigned ROUTE_COUNT=sizeof(ROUTE)/sizeof(ROUTE[0]);
 // After ROUTE, wait for Next task before scanning and centring on tape.
-// Tape uses short robot-right position advances with the same XY PI gains.
+// Tape seeking is continuous; Cobra feedback corrects lateral position.
 // These cap/ramp the request; every active wheel still uses the global PWM floor.
 static constexpr double SCAN_SPEED_MMPS=30;
-// Requested tape acceleration (mm/s^2); lower makes each advance start more gently.
+// Requested tape acceleration (mm/s^2); lower softens acceleration and reversals.
 static constexpr double SCAN_ACCEL_MMPS2=30;
-// Encoder-measured advance before stopping to inspect fresh Cobra readings.
-static constexpr double SCAN_STEP_MM=5;
-// Smaller advances once at least one channel sees black.
-static constexpr double SCAN_FINE_STEP_MM=2;
-// Tape heading adjustments happen between advances, using normal heading gains.
+// Reduced requested speed while translating to recover a partial tape pattern.
+static constexpr double SCAN_ALIGNMENT_SPEED_MMPS=15;
+// Ignore small left/right reflectance differences when selecting recovery direction.
+static constexpr double SCAN_BALANCE_DEADBAND=0.10;
+// Tape yaw can run with translation and uses the normal heading gains.
 static constexpr double SCAN_MAX_YAW_RATE_DPS=3;
 static constexpr double SCAN_YAW_ACCEL_DPS2=6;
 static constexpr double SCAN_MAX_TRAVEL_MM=300,SCAN_TIMEOUT_S=20;
 // All four channels at/above this voltage trigger an immediate stop. Lowering
 // catches tape sooner; 4.5 V avoids requiring the former ~4.948 V near saturation.
 static constexpr double CENTER_DETECT_MIN_V=4.50;
-// Retain the candidate down to this voltage while stopped; lower adds noise
-// tolerance without letting a white-floor reading start detection.
-static constexpr double CENTER_HOLD_MIN_V=4.30;
-// Fresh retained readings must persist this long while stopped and aligned (s).
+// The final fresh full-black pattern must persist while stopped/aligned (s).
 // Completion also requires all channels back at CENTER_DETECT_MIN_V or higher.
 static constexpr double CENTER_SETTLE_S=0.30;
-static_assert(CENTER_HOLD_MIN_V>0 && CENTER_HOLD_MIN_V<CENTER_DETECT_MIN_V && CENTER_DETECT_MIN_V<=5 &&
+static_assert(CENTER_DETECT_MIN_V>0 && CENTER_DETECT_MIN_V<=5 &&
     CENTER_SETTLE_S>0,"Tape voltage thresholds and verification time must be valid");
-static_assert(SCAN_SPEED_MMPS>0 && SCAN_ACCEL_MMPS2>0 && SCAN_STEP_MM>0 && SCAN_FINE_STEP_MM>0 &&
-    SCAN_FINE_STEP_MM<=SCAN_STEP_MM && SCAN_MAX_YAW_RATE_DPS>0 && SCAN_YAW_ACCEL_DPS2>0 &&
+static_assert(SCAN_SPEED_MMPS>0 && SCAN_ACCEL_MMPS2>0 && SCAN_ALIGNMENT_SPEED_MMPS>0 &&
+    SCAN_ALIGNMENT_SPEED_MMPS<=SCAN_SPEED_MMPS && SCAN_BALANCE_DEADBAND>=0 && SCAN_BALANCE_DEADBAND<1 &&
+    SCAN_MAX_YAW_RATE_DPS>0 && SCAN_YAW_ACCEL_DPS2>0 &&
     SCAN_MAX_TRAVEL_MM>0 && SCAN_TIMEOUT_S>0,
     "Tape approach speed, travel/time bounds and verification interval must be positive");
 // Automatic follow-up after centring: retreat first, then lower the lift.
@@ -367,6 +387,16 @@ static constexpr double STOP_REFERENCE_MIN_COMPONENT=0.70;
 static constexpr double CLEARANCE_RESPONSE_S=0.18;
 // TRANSLATION
 static constexpr double SPEED_MMPS=350,ACCEL_MMPS2=300;
+// Stop-goal speed envelope only; pass-through guides retain the normal speed cap.
+// A larger distance starts the gentle final deceleration earlier.
+static constexpr double FINAL_SLOWDOWN_DISTANCE_MM=350;
+// End of the requested speed envelope; the shared electrical PWM floor still applies.
+static constexpr double FINAL_SPEED_MMPS=30;
+// Maximum requested slowing rate near a stop goal (mm/s^2); lower is gentler.
+static constexpr double FINAL_DECEL_MMPS2=150;
+static_assert(FINAL_SLOWDOWN_DISTANCE_MM>POSITION_TOLERANCE_MM && FINAL_SPEED_MMPS>0 &&
+    FINAL_SPEED_MMPS<=SPEED_MMPS && FINAL_DECEL_MMPS2>0,
+    "Final stopping envelope must fit the position tolerance and global speed limit");
 // TRANSIT HEADING: hysteresis prevents repeated small corrections.
 static constexpr double TRANSIT_HEADING_START_DEG=12,TRANSIT_HEADING_RELEASE_DEG=6;
 // Autonomous rotation tuning, shared by navigation and tape heading correction.

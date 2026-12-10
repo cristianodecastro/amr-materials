@@ -58,20 +58,19 @@ std::string HeadingMotionControl::CheckFeedback(double previousRequest,double me
 }
 
 void TapeSearchController::Start(const RobotPose& pose,double now) {
-  startPose_=stepPose_=pose; started_=settleStarted_=now;
-  activeTime_=travel_=forward_=left_=yaw_=speed_=stepDistance_=0;
-  centeredSince_=-1; tapeCandidate_=false;
-  state_=State::Settling; heading_.Reset(); stepIntegral_.Reset(); stoppedPose_.Reset();
-  status_="Tape: stopped check before the first rightward advance";
+  startPose_=pose; started_=now; activeTime_=travel_=forward_=left_=yaw_=0;
+  centeredSince_=-1; seekDirection_=-1; tapeSeen_=false;
+  state_=State::Approaching; heading_.Reset(); stoppedPose_.Reset();
+  status_="Tape: continuous robot-right seek with XY/yaw correction";
 }
 void TapeSearchController::Abort() {
-  state_=State::Aborted; forward_=left_=yaw_=speed_=0;
-  heading_.Reset(); stepIntegral_.Reset(); stoppedPose_.Reset();
-  centeredSince_=-1; tapeCandidate_=false; status_="Tape task stopped";
+  state_=State::Aborted; forward_=left_=yaw_=0;
+  heading_.Reset(); stoppedPose_.Reset(); centeredSince_=-1;
+  status_="Tape task stopped";
 }
 void TapeSearchController::Fail(const std::string& reason) { Abort(); state_=State::Fault; status_=reason; }
 void TapeSearchController::Update(const MotionInput& m,const LineReading& line,bool valid,double stamp,bool stationary) {
-  const double oldYaw=yaw_; forward_=left_=yaw_=0;
+  const double oldLeft=left_,oldYaw=yaw_; forward_=left_=yaw_=0;
   if (m.stopRequested) { Abort(); return; }
   if (!Running()) return;
   if (!m.healthy || !robot_geometry::Finite(m.pose) || !std::isfinite(m.now) || !std::isfinite(m.dt) ||
@@ -82,76 +81,56 @@ void TapeSearchController::Update(const MotionInput& m,const LineReading& line,b
   const bool fresh=valid && line.communicationValid && AboveThreshold(line.volts,0,true) &&
       std::isfinite(stamp) && stamp>=started_ && stamp<=m.now &&
       m.now-stamp<=localization_config::SENSOR_STALE_S;
-  const auto settle=[&] {
-    state_=State::Settling; speed_=0; settleStarted_=m.now; centeredSince_=-1;
-    heading_.Reset(); stepIntegral_.Reset(); stoppedPose_.Reset();
-  };
   if (!fresh) {
-    settle(); tapeCandidate_=false;
+    state_=State::Approaching; heading_.Reset(); stoppedPose_.Reset(); centeredSince_=-1;
     status_="Tape: neutral; waiting for fresh valid Cobra"; return;
   }
   const double dt=std::min(m.dt,localization_config::AUTO_MAX_CONTROL_STEP_S);
   const auto issue=heading_.CheckFeedback(oldYaw,m.yawRateRadps,dt);
   if (!issue.empty()) { Fail(issue); return; }
   const bool onTape=Centered(line.volts,true);
-  if (onTape) tapeCandidate_=true;
+  const bool headingOK=navigation_detail::HeadingWithinTolerance(m.pose.headingRad,startPose_.headingRad);
   const double error=robot_geometry::Wrap(startPose_.headingRad-m.pose.headingRad);
 
-  if (state_==State::Approaching) {
-    // Encoder feedback ends each small advance. Never reverse to chase its
-    // endpoint: reset the next advance from the actual settled robot position.
-    const double rightX=std::cos(startPose_.headingRad),rightY=std::sin(startPose_.headingRad);
-    const double progress=(m.pose.x_MM-stepPose_.x_MM)*rightX+(m.pose.y_MM-stepPose_.y_MM)*rightY;
-    if (onTape || progress>=stepDistance_) {
-      settle(); status_=onTape?"Tape detected: stopped verification":"Tape: advance complete; checking Cobra"; return;
-    }
-    activeTime_+=m.dt;
-    if (travel_>=position_driver_config::SCAN_MAX_TRAVEL_MM || activeTime_>=position_driver_config::SCAN_TIMEOUT_S) {
-      Fail("Tape not found within scan distance/time - stopped"); return;
-    }
-    const double wanted=std::max(0.0,std::min(position_driver_config::SCAN_SPEED_MMPS,
-        stepIntegral_.Request(stepDistance_-progress,m.dt)));
-    const auto ramp=navigation_detail::RampVelocity({0,-speed_},RightwardRequest(wanted),position_driver_config::SCAN_ACCEL_MMPS2*dt);
-    speed_=-ramp.y; left_=ramp.y;
-    // Correct heading between advances. Tiny mixed yaw/XY demands at breakaway
-    // must not change which wheels start or distort a short lateral advance.
-    status_="Tape: ramped robot-right position advance";
-    return;
-  }
-  if (state_==State::AligningHeading) {
-    yaw_=heading_.Request(error,oldYaw,m.yawRateRadps,dt,heading_control_config::HEADING_TOLERANCE_RAD,
-        navigation_config::HEADING_KP,robot_geometry::Radians(position_driver_config::SCAN_MAX_YAW_RATE_DPS),0,
-        navigation_config::HEADING_KI,robot_geometry::Radians(position_driver_config::SCAN_YAW_ACCEL_DPS2));
-    status_="Tape: gentle heading correction between advances";
-    if (yaw_==0) { settle(); status_="Tape: heading released; checking settled pose"; }
-    return;
-  }
-  heading_.Reset();
-  if (!stoppedPose_.Update(m.pose,m.now,stationary) || stamp<settleStarted_) {
-    centeredSince_=-1; status_="Tape: waiting for stopped pose and fresh Cobra"; return;
-  }
-  if (!navigation_detail::HeadingWithinTolerance(m.pose.headingRad,startPose_.headingRad)) {
-    state_=State::AligningHeading; stoppedPose_.Reset(); centeredSince_=-1; speed_=0;
-    status_="Tape: aligning before the next advance"; return;
-  }
-  if (tapeCandidate_ && RetainsTape(line.volts,true)) {
-    if (centeredSince_<0) centeredSince_=m.now;
-    if (stamp-centeredSince_<position_driver_config::CENTER_SETTLE_S) {
-      status_="Tape: verifying all four channels and critical heading"; return;
-    }
-    if (onTape) {
-      state_=State::Complete; speed_=0;
-      status_="Tape and settled goal heading confirmed - stopped"; return;
+  if (state_==State::Settling) {
+    // The last action is a fresh Cobra/heading check after all motion settles.
+    // Any loss resumes continuous correction; a previous detection cannot finish.
+    if (!onTape || !headingOK) {
+      state_=State::Approaching; stoppedPose_.Reset(); centeredSince_=-1;
+    } else {
+      if (!stoppedPose_.Update(m.pose,m.now,stationary)) {
+        centeredSince_=-1; status_="Tape: neutral while corrected pose settles"; return;
+      }
+      if (centeredSince_<0) centeredSince_=m.now;
+      if (stamp>=centeredSince_ && stamp-centeredSince_>=position_driver_config::CENTER_SETTLE_S) {
+        state_=State::Complete; status_="Tape confirmed after position and heading corrections - stopped";
+      } else status_="Tape: final fresh Cobra confirmation";
+      return;
     }
   }
-  // A coasting/rotation dip restarts small advances instead of stranding the
-  // task in a lost-tape fault. Only valid black readings can finish it.
-  tapeCandidate_=false; centeredSince_=-1;
+  activeTime_+=m.dt;
   if (travel_>=position_driver_config::SCAN_MAX_TRAVEL_MM || activeTime_>=position_driver_config::SCAN_TIMEOUT_S) {
     Fail("Tape not found within scan distance/time - stopped"); return;
   }
-  stepPose_=m.pose;
-  stepDistance_=SeesTape(line.volts,true)?position_driver_config::SCAN_FINE_STEP_MM:position_driver_config::SCAN_STEP_MM;
-  speed_=0; stepIntegral_.Reset(); state_=State::Approaching;
-  status_="Tape: starting next short rightward advance";
+  const bool visible=SeesTape(line.volts,true);
+  tapeSeen_=tapeSeen_ || visible;
+  const double balance=LateralBalance(line.volts);
+  if (tapeSeen_ && balance>position_driver_config::SCAN_BALANCE_DEADBAND) seekDirection_=1;
+  else if (tapeSeen_ && balance<-position_driver_config::SCAN_BALANCE_DEADBAND) seekDirection_=-1;
+  // Seek right initially. Once tape is seen, its left/right reflectance directs
+  // continuous lateral recovery, including after translation/yaw moves it off-line.
+  const double speed=tapeSeen_?position_driver_config::SCAN_ALIGNMENT_SPEED_MMPS:position_driver_config::SCAN_SPEED_MMPS;
+  const double wantedLeft=onTape?0:seekDirection_*speed;
+  const auto ramp=navigation_detail::RampVelocity({0,oldLeft},{0,wantedLeft},position_driver_config::SCAN_ACCEL_MMPS2*dt);
+  left_=ramp.y;
+  yaw_=heading_.Request(error,oldYaw,m.yawRateRadps,dt,heading_control_config::HEADING_TOLERANCE_RAD,
+      navigation_config::HEADING_KP,robot_geometry::Radians(position_driver_config::SCAN_MAX_YAW_RATE_DPS),0,
+      navigation_config::HEADING_KI,robot_geometry::Radians(position_driver_config::SCAN_YAW_ACCEL_DPS2));
+  if (onTape && headingOK) {
+    // Stop on the actual target pattern; do not run a residual ramp through it.
+    forward_=left_=yaw_=0; state_=State::Settling;
+    heading_.Reset(); stoppedPose_.Reset(); centeredSince_=-1;
+    status_="Tape: candidate aligned; starting final stopped confirmation";
+  } else status_=tapeSeen_?"Tape: continuous position/yaw recovery until all four channels confirm":
+      "Tape: continuous robot-right seek and heading correction";
 }

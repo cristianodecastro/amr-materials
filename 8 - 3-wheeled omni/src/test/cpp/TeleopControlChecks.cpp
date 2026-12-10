@@ -376,6 +376,58 @@ constexpr bool VelocityRampBoundsChangesAndReversals() {
 }
 static_assert(VelocityRampBoundsChangesAndReversals(),"A single vector ramp limits acceleration for diagonals and direction reversal without jumping signs");
 
+constexpr bool FinalStoppingEnvelopeIsSmoothAndBounded() {
+  const double tolerance=navigation_config::POSITION_TOLERANCE_MM;
+  const double begin=navigation_config::FINAL_SLOWDOWN_DISTANCE_MM;
+  if (navigation_detail::FinalSpeedLimit(tolerance)!=navigation_config::FINAL_SPEED_MMPS ||
+      navigation_detail::FinalSpeedLimit(begin)!=navigation_config::SPEED_MMPS) return false;
+  double previous=navigation_config::FINAL_SPEED_MMPS;
+  for (int fraction=0;fraction<=100;++fraction) {
+    const double limit=navigation_detail::FinalSpeedLimit(tolerance+(begin-tolerance)*fraction/100);
+    if (limit<previous || limit<navigation_config::FINAL_SPEED_MMPS || limit>navigation_config::SPEED_MMPS) return false;
+    previous=limit;
+  }
+  return navigation_config::FINAL_DECEL_MMPS2<navigation_config::ACCEL_MMPS2;
+}
+static_assert(FinalStoppingEnvelopeIsSmoothAndBounded(),"Stop-goal speed tapers continuously to the configured final speed with gentler deceleration");
+
+constexpr bool MirroredMotionRouteAndFourStops() {
+  using namespace position_driver_config;
+  if (TAPE_STORAGE_1.xMM!=500 || TAPE_STORAGE_1.yMM!=1760 || TAPE_STORAGE_1.headingDeg!=-90 ||
+      TAPE_STORAGE_3.xMM!=1500 || TAPE_STORAGE_3.yMM!=1760 || TAPE_STORAGE_3.headingDeg!=90 ||
+      DELIVERY_SLOTS_RIGHT.xMM!=1700 || DELIVERY_SLOTS_RIGHT.yMM!=500 || DELIVERY_SLOTS_RIGHT.headingDeg!=90 ||
+      DELIVERY_SLOTS_LEFT.xMM!=300 || DELIVERY_SLOTS_LEFT.yMM!=500 || DELIVERY_SLOTS_LEFT.headingDeg!=-90 ||
+      RIGHT_CLEARANCE.xMM!=2000-LEFT_CLEARANCE.xMM || RIGHT_CLEARANCE.yMM!=LEFT_CLEARANCE.yMM ||
+      RIGHT_CLEARANCE.headingDeg!=-LEFT_CLEARANCE.headingDeg) return false;
+  const Waypoint stops[]={TAPE_STORAGE_1,DELIVERY_SLOTS_RIGHT,DELIVERY_SLOTS_LEFT,TAPE_STORAGE_3};
+  unsigned next=0;
+  for (const auto& point:ROUTE) if (point.stop) {
+    if (next>=4 || point.xMM!=stops[next].xMM || point.yMM!=stops[next].yMM ||
+        point.headingDeg!=stops[next].headingDeg) return false;
+    ++next;
+  }
+  return next==4;
+}
+static_assert(MirroredMotionRouteAndFourStops(),"Route stops at ST1, DLR, DLL, ST3 in order; all other guides pass through and mirrored headings/walls are consistent");
+
+constexpr bool NewTaskStopsHaveTwoAxisWallViews() {
+  for (const auto& point:position_driver_config::ROUTE) if (point.stop) {
+    const RobotPose pose={point.xMM,point.yMM,point.headingDeg*robot_geometry::PI/180};
+    const double wall[2]={point.wallXMM,point.wallYMM}; bool observed[2]={false,false};
+    for (int sensor=0;sensor<4;++sensor) {
+      const auto hit=navigation_detail::KnownWall(navigation_detail::SensorRay(pose,sensor));
+      const bool ir=sensor==0 || sensor==2;
+      if (hit.axis<0 || hit.wall!=wall[hit.axis] ||
+          hit.distance<(ir?localization_config::IR_MIN_RANGE_MM:localization_config::SONAR_MIN_RANGE_MM) ||
+          hit.distance>(ir?localization_config::IR_MAX_RANGE_MM:localization_config::SONAR_MAX_RANGE_MM)) continue;
+      observed[hit.axis]=true;
+    }
+    if (!observed[0] || !observed[1]) return false;
+  }
+  return true;
+}
+static_assert(NewTaskStopsHaveTwoAxisWallViews(),"Each motion-test stop has geometric X and Y wall references in range; physical beams must still be unobstructed");
+
 constexpr bool AutoRampStartsIntendedWheelsTogether() {
   WheelDriveController automatic,manual;
   const double counts[3]={0,0,0},request[3]={-0.3,0.6,-0.3};
@@ -402,16 +454,14 @@ constexpr bool TapeCenterAndRetreatGeometry() {
   const double atThreshold[4]={position_driver_config::CENTER_DETECT_MIN_V,
       position_driver_config::CENTER_DETECT_MIN_V,position_driver_config::CENTER_DETECT_MIN_V,
       position_driver_config::CENTER_DETECT_MIN_V};
-  const double retained[4]={position_driver_config::CENTER_HOLD_MIN_V,
-      position_driver_config::CENTER_HOLD_MIN_V,position_driver_config::CENTER_HOLD_MIN_V,
-      position_driver_config::CENTER_HOLD_MIN_V};
-  const double lost[4]={4.998,4.998,4.998,position_driver_config::CENTER_HOLD_MIN_V-0.01};
   if (TapeSearchController::Centered(white,true) || TapeSearchController::Centered(partial,true) ||
       TapeSearchController::Centered(allOnTape,false) || TapeSearchController::Centered(invalid,true) ||
       !TapeSearchController::Centered(allOnTape,true) || !TapeSearchController::Centered(atThreshold,true) ||
-      TapeSearchController::Centered(below,true) || TapeSearchController::Centered(retained,true) ||
-      !TapeSearchController::RetainsTape(retained,true) || TapeSearchController::RetainsTape(lost,true) ||
-      TapeSearchController::RetainsTape(white,true) || TapeSearchController::RetainsTape(retained,false)) return false;
+      TapeSearchController::Centered(below,true)) return false;
+  const double tapeLeft[4]={4.998,4.998,white[2],white[3]};
+  const double tapeRight[4]={white[0],white[1],4.998,4.998};
+  if (TapeSearchController::LateralBalance(tapeLeft)<=0 || TapeSearchController::LateralBalance(tapeRight)>=0 ||
+      !TapeSearchController::SeesTape(tapeLeft,true) || TapeSearchController::SeesTape(invalid,true)) return false;
   // Algebraic frame checks only: no robot dynamics or trajectory simulation.
   const double distance=position_driver_config::BACKWARD_AFTER_TAPE_MM;
   for (double heading:{0.0,-90.0,90.0,180.0}) {
@@ -432,7 +482,7 @@ constexpr bool TapeCenterAndRetreatGeometry() {
   }
   return true;
 }
-static_assert(TapeCenterAndRetreatGeometry(),"All four channels cross the detection threshold; hysteresis cannot start a detection, invalid/white data fail, and retreat stays robot-relative");
+static_assert(TapeCenterAndRetreatGeometry(),"Only the fresh full-black pattern finishes tape; partial tape guides recovery, and retreat stays robot-relative");
 static_assert(position_driver_config::BACKWARD_AFTER_TAPE_MM>0 &&
     position_driver_config::LIFT_AFTER_TAPE_MM>=0 && position_driver_config::LIFT_AFTER_TAPE_MM<=lift_config::TRAVEL_MM,
     "Tape follow-up distance and lift height must be within their physical configuration");
@@ -443,8 +493,8 @@ constexpr bool MeasuredFootprintAndLeftCorridorFit() {
       std::fabs(navigation_detail::FootprintSupport(eastHeading,-1,0)-robot_bounds_config::REAR_MM)>1e-9 ||
       std::fabs(navigation_detail::FootprintSupport(eastHeading,0,1)-robot_bounds_config::LEFT_MM)>1e-9 ||
       std::fabs(navigation_detail::FootprintSupport(0,0,1)-robot_bounds_config::FRONT_MM)>1e-9) return false;
-  const auto clear=position_driver_config::WEST_CLEARANCE;
-  const auto storage=position_driver_config::STORAGE_LEFT;
+  const auto clear=position_driver_config::LEFT_CLEARANCE;
+  const auto storage=position_driver_config::LEFT_STORAGE_APPROACH;
   for (double yawError:{-10.0,0.0,10.0}) {
     const double angle=(clear.headingDeg+yawError)*robot_geometry::PI/180;
     if (clear.xMM-navigation_detail::FootprintSupport(angle,-1,0)<robot_bounds_config::CLEARANCE_MM ||

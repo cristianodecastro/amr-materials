@@ -882,67 +882,40 @@ void ObliqueStoppedReferenceIsNormalOnlyAndNeverRestarts() {
 }
 // Fixed input packets test controller decisions, without a robot dynamics model.
 // Fixed encoder/IMU/Cobra packets check decisions; no robot dynamics model.
-void TapePositionAdvancesAndSettledHeadingContract() {
+// Fixed sensor/encoder packets; no robot motion model.
+void ContinuousTapeRechecksAfterEveryCorrection() {
   TapeSearchController scan;
   MotionInput motion={{500,1760,-robot_geometry::PI/2},0,0.02,true,false,false,0};
   scan.Start(motion.pose,motion.now);
   LineReading line; line.communicationValid=true;
   for (int i=0;i<4;++i) line.volts[i]=cobra_config::COBRA_FLOOR_V[i];
-  for (int packet=0;packet<20 && scan.GetState()!=TapeSearchController::State::Approaching;++packet) {
-    motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,true);
-    REQUIRE_ARENA(scan.Forward()==0 && scan.Left()==0 && scan.Yaw()==0);
-  }
-  REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Approaching);
   motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,false);
-  REQUIRE_ARENA(scan.Forward()==0 && scan.Left()<0 && scan.Yaw()==0);
+  REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Approaching && scan.Left()<0);
   REQUIRE_ARENA(-scan.Left()<=position_driver_config::SCAN_ACCEL_MMPS2*motion.dt+1e-9);
-  // A supplied encoder displacement ends the advance without reversing.
-  motion.pose.y_MM-=position_driver_config::SCAN_STEP_MM+1;
+  // An arbitrary encoder displacement must not insert a short-step stop.
+  motion.pose.y_MM-=20;
   motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,false);
-  REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Settling && scan.Left()==0);
-  line.volts[1]=line.volts[2]=4.998; // partial tape is an approach, not completion
-  for (int packet=0;packet<20 && scan.GetState()!=TapeSearchController::State::Approaching;++packet) {
-    motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,true);
-    REQUIRE_ARENA(scan.Forward()==0 && scan.Left()==0 && !scan.Found());
-  }
-  REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Approaching);
-  motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,false);
-  REQUIRE_ARENA(scan.Left()<0 && scan.Yaw()==0);
+  REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Approaching && scan.Left()<0);
   for (auto& v:line.volts) v=position_driver_config::CENTER_DETECT_MIN_V;
   motion.pose.headingRad+=robot_geometry::Radians(5);
   motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,false);
-  REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Settling && !scan.Found());
-  REQUIRE_ARENA(scan.Forward()==0 && scan.Left()==0 && scan.Yaw()==0);
-  for (int packet=0;packet<20 && scan.GetState()!=TapeSearchController::State::AligningHeading;++packet) {
-    motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,true);
-    REQUIRE_ARENA(scan.Forward()==0 && scan.Left()==0 && !scan.Found());
-  }
-  REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::AligningHeading);
-  motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,false);
-  REQUIRE_ARENA(scan.Yaw()<0 && scan.Forward()==0 && scan.Left()==0);
+  REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Approaching && !scan.Found() && scan.Yaw()<0);
   REQUIRE_ARENA(std::fabs(scan.Yaw())<=robot_geometry::Radians(position_driver_config::SCAN_YAW_ACCEL_DPS2)*motion.dt+1e-9);
-  motion.pose.headingRad=-robot_geometry::PI/2; // actual measured alignment
+  motion.pose.headingRad=-robot_geometry::PI/2;
   motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,false);
-  REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Settling && scan.Yaw()==0);
-  for (auto& v:line.volts) v=position_driver_config::CENTER_HOLD_MIN_V;
-  for (int packet=0;packet<10;++packet) {
-    motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,true);
-    REQUIRE_ARENA(!scan.Found() && scan.Forward()==0 && scan.Left()==0 && scan.Yaw()==0);
-  }
+  REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Settling && scan.Left()==0 && scan.Yaw()==0);
+  // A subsequent position/rotation correction that loses the pattern must recover.
+  line.volts[2]=cobra_config::COBRA_FLOOR_V[2]; line.volts[3]=cobra_config::COBRA_FLOOR_V[3];
+  motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,true);
+  REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Approaching && scan.Left()>0 && !scan.Found());
   for (auto& v:line.volts) v=position_driver_config::CENTER_DETECT_MIN_V;
-  for (int packet=0;packet<40 && scan.Running();++packet) {
+  for (int packet=0;packet<50 && scan.Running();++packet) {
     motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,true);
   }
   REQUIRE_ARENA(scan.Found() && !scan.Fault() && scan.Left()==0 && scan.Yaw()==0);
-
   scan.Start(motion.pose,motion.now);
   motion.now+=motion.dt; scan.Update(motion,line,false,motion.now,false);
   REQUIRE_ARENA(scan.Running() && !scan.Found() && scan.Left()==0 && scan.Yaw()==0);
-  for (int i=0;i<4;++i) line.volts[i]=cobra_config::COBRA_FLOOR_V[i];
-  for (int packet=0;packet<20 && scan.GetState()!=TapeSearchController::State::Approaching;++packet) {
-    motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,true);
-  }
-  REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Approaching && !scan.Fault());
 }
 void CriticalHeadingRequiresActualSettledTolerance() {
   GoalNavigationRoutine nav; auto in=MvpReference(nav);
@@ -999,7 +972,7 @@ void RunActiveChecks() {
   StoppedGoalCorrectionRequiresFreshStationaryRange(); MvpCodeRouteInput(); StartUsesAvailableYWithoutWaitingForRearX();
   KnownPlacementRejectsOldPoseAndWrongWallReturns(); GoalStopUsesMeasuredPositionRatherThanPrediction();
   ObliqueStoppedReferenceIsNormalOnlyAndNeverRestarts();
-  TapePositionAdvancesAndSettledHeadingContract();
+  ContinuousTapeRechecksAfterEveryCorrection();
   CriticalHeadingRequiresActualSettledTolerance();
 }
 }

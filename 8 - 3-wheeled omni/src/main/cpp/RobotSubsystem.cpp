@@ -484,7 +484,7 @@ void RobotSubsystem::InitializeNavigationDashboard() {
         " Y="+(start.wallYMM>=0?DisplayWallInput(start.wallYMM):"keep")+
         " H="+(position_driver_config::SET_INITIAL_HEADING?DisplayWallInput(start.headingDeg):"keep");
   }).WithPosition(5,2).WithSize(3,1);
-  tab.AddString("Navigation P8-r67",[this] {
+  tab.AddString("Navigation P8-r68",[this] {
     if (hardware_.HasDriveFault()) return hardware_.GetDriveStatus();
     if (autoLiftStartupActive_) return std::string("First Auto: calibrating lift");
     if (!routineNotice_.empty()) return routineNotice_;
@@ -653,14 +653,32 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
     if (liftPosition_.Reached()) enter(PositionStage::Complete,"Tape centred; backward move and lift lowering complete");
     return;
   }
-  if (positionStage_!=PositionStage::FinalReference) return;
-  UpdateNavigation(now,dt);
-  positionStatus_=navigation_.Status();
-  if (navigation_.GetState()==GoalNavigationRoutine::State::Fault || navigation_.GetState()==GoalNavigationRoutine::State::Aborted) {
-    StopPositionDriver(positionStatus_); return;
+  if (positionStage_==PositionStage::FinalReference) {
+    UpdateNavigation(now,dt);
+    positionStatus_=navigation_.Status();
+    if (navigation_.GetState()==GoalNavigationRoutine::State::Fault || navigation_.GetState()==GoalNavigationRoutine::State::Aborted) {
+      StopPositionDriver(positionStatus_); return;
+    }
+    if (navigation_.GetState()==GoalNavigationRoutine::State::Complete)
+      enter(PositionStage::VerifyTape,"Final Cobra check after the pose/heading reference");
+    return;
   }
-  if (navigation_.GetState()!=GoalNavigationRoutine::State::Complete) return;
+  if (positionStage_!=PositionStage::VerifyTape) return;
+  hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
+  // Require a NEW Cobra acquisition after the reference commit, not a cached
+  // pattern from before the last translation/rotation or pose-frame correction.
+  if (lastCobraTime_<=positionStageTime_) return;
   const auto pose=localization_.GetPose();
+  const auto& tapeGoal=position_driver_config::ROUTE[activePosition_];
+  const bool cobraFresh=line_.communicationValid && cobraCheck_.Ready() && cobraCheck_.VoltagesValid() &&
+      lastCobraTime_>=driveStoppedSince_ && lastCobraTime_<=now && now-lastCobraTime_<=localization_config::SENSOR_STALE_S;
+  if (!cobraFresh || !TapeSearchController::Centered(line_.volts,true) ||
+      !navigation_detail::HeadingWithinTolerance(pose.headingRad,robot_geometry::Radians(tapeGoal.headingDeg))) {
+    auto target=pose; target.headingRad=robot_geometry::Radians(tapeGoal.headingDeg);
+    tapeSearch_.Start(target,now);
+    enter(PositionStage::Scan,"Tape must be confirmed after the last pose/heading correction");
+    return;
+  }
   const double distance=position_driver_config::BACKWARD_AFTER_TAPE_MM;
   const auto retreat=navigation_detail::BackwardGoal(pose,distance);
   if (!navigation_.StartGoal(retreat,NavigationSample(now,dt))) { StopPositionDriver(navigation_.Status()); return; }

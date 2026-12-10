@@ -187,6 +187,14 @@ constexpr ArenaPoint RampVelocity(ArenaPoint previous,ArenaPoint requested,doubl
   const double fraction=change>0?std::min(1.0,std::max(0.0,maximumChange)/change):1;
   return {previous.x+fraction*dx,previous.y+fraction*dy};
 }
+constexpr double FinalSpeedLimit(double distance) {
+  const double fraction=std::max(0.0,std::min(1.0,
+      (distance-navigation_config::POSITION_TOLERANCE_MM)/
+      (navigation_config::FINAL_SLOWDOWN_DISTANCE_MM-navigation_config::POSITION_TOLERANCE_MM)));
+  const double smooth=fraction*fraction*(3-2*fraction);
+  return navigation_config::FINAL_SPEED_MMPS+
+      (navigation_config::SPEED_MMPS-navigation_config::FINAL_SPEED_MMPS)*smooth;
+}
 }
 // Editable pose route with optional range-based XY odometry support.
 class GoalNavigationRoutine {
@@ -295,15 +303,15 @@ class GoalNavigationRoutine {
 };
 
 
-// Operator-started, encoder-measured body-right advances with stopped Cobra checks.
+// Continuous robot-right tape seek; corrections finish only with fresh Cobra confirmation.
 class TapeSearchController {
  public:
-  enum class State { Idle, Approaching, AligningHeading, Settling, Complete, Aborted, Fault };
+  enum class State { Idle, Approaching, Settling, Complete, Aborted, Fault };
   void Start(const RobotPose& pose,double now);
   void Update(const MotionInput& motion,const LineReading& line,bool valid,double stamp,bool stationary);
   void Abort();
   State GetState() const { return state_; }
-  bool Running() const { return state_==State::Approaching || state_==State::AligningHeading || state_==State::Settling; }
+  bool Running() const { return state_==State::Approaching || state_==State::Settling; }
   bool Found() const { return state_==State::Complete; }
   bool Fault() const { return state_==State::Fault; }
   double Forward() const { return forward_; }
@@ -322,13 +330,16 @@ class TapeSearchController {
   static constexpr bool Centered(const double (&volts)[4],bool valid) {
     return AboveThreshold(volts,position_driver_config::CENTER_DETECT_MIN_V,valid);
   }
-  static constexpr bool RetainsTape(const double (&volts)[4],bool valid) {
-    return AboveThreshold(volts,position_driver_config::CENTER_HOLD_MIN_V,valid);
-  }
   static constexpr bool SeesTape(const double (&volts)[4],bool valid) {
     if (!AboveThreshold(volts,0,valid)) return false;
     for (double value:volts) if (value>=position_driver_config::CENTER_DETECT_MIN_V) return true;
     return false;
+  }
+  static constexpr double LateralBalance(const double (&volts)[4]) {
+    double levels[4]={};
+    for (int i=0;i<4;++i) levels[i]=std::max(0.0,std::min(1.0,
+        (volts[i]-cobra_config::COBRA_FLOOR_V[i])/(cobra_config::COBRA_TAPE_V[i]-cobra_config::COBRA_FLOOR_V[i])));
+    return (levels[0]+levels[1]-levels[2]-levels[3])/2;
   }
   static constexpr ArenaPoint RightwardRequest(double speed) {
     // ROBOT components: +forward, +left. Right is negative left at every heading.
@@ -337,13 +348,12 @@ class TapeSearchController {
  private:
   void Fail(const std::string& reason);
   RobotPose startPose_{0,0,0};
-  RobotPose stepPose_{0,0,0};
   HeadingMotionControl heading_;
-  UnclampedPositionIntegral stepIntegral_;
   StoppedPoseWindow stoppedPose_;
   State state_=State::Idle;
   double started_=0,activeTime_=0,travel_=0,forward_=0,left_=0,yaw_=0;
-  double speed_=0,stepDistance_=0,settleStarted_=0,centeredSince_=-1;
-  bool tapeCandidate_=false;
+  double centeredSince_=-1;
+  double seekDirection_=-1; // body +left; initial search is robot-right
+  bool tapeSeen_=false;
   std::string status_="Not started";
 };

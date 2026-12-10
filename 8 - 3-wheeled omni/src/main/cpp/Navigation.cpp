@@ -185,10 +185,15 @@ void GoalNavigationRoutine::DriveRoute(const NavigationInput& in,double previous
   const double headingError=robot_geometry::Wrap(targetHeading-m.pose.headingRad);
   const bool inPlace=intermediate && std::hypot(target.x_MM-legStart_.x,target.y_MM-legStart_.y)<navigation_config::MIN_SEGMENT_MM;
   if (!intermediate && distance<=navigation_config::FINAL_APPROACH_DISTANCE_MM) finalToleranceActive_=true;
+  // A loose transit heading is insufficient if it makes the guide footprint
+  // unreachable. Correct during travel instead of stalling short of that guide.
+  const bool clearanceHeading=intermediate &&
+      KnownClearance({target.x_MM,target.y_MM,m.pose.headingRad})<robot_bounds_config::CLEARANCE_MM &&
+      KnownClearance(target)>=robot_bounds_config::CLEARANCE_MM;
   const double release=inPlace?navigation_config::INTERMEDIATE_HEADING_TOLERANCE_RAD:
-      (finalToleranceActive_?heading_control_config::HEADING_TOLERANCE_RAD:navigation_config::TRANSIT_HEADING_RELEASE_RAD);
+      (finalToleranceActive_ || clearanceHeading?heading_control_config::HEADING_TOLERANCE_RAD:navigation_config::TRANSIT_HEADING_RELEASE_RAD);
   const bool narrow=KnownClearance(m.pose)<robot_bounds_config::CLEARANCE_MM+navigation_config::INTERMEDIATE_POSITION_TOLERANCE_MM;
-  const double start=inPlace || finalToleranceActive_?release:(narrow?
+  const double start=inPlace || finalToleranceActive_ || clearanceHeading?release:(narrow?
       std::min(navigation_config::INTERMEDIATE_HEADING_TOLERANCE_RAD,navigation_config::TRANSIT_HEADING_START_RAD):
       navigation_config::TRANSIT_HEADING_START_RAD);
   if (targetHeading!=transitHeadingTarget_) { transitHeadingTarget_=targetHeading; transitHeadingActive_=false; heading_.ResetIntegral(); }
@@ -204,9 +209,12 @@ void GoalNavigationRoutine::DriveRoute(const NavigationInput& in,double previous
     // Neutral inside tolerance: do not turn a deceleration tail into minimum PWM.
     xyIntegral_[0].Reset(); xyIntegral_[1].Reset(); worldVX_=worldVY_=0;
   } else {
-    const auto wanted=TranslationPI(dx,dy,navigation_config::SPEED_MMPS,
+    const double cap=intermediate?navigation_config::SPEED_MMPS:navigation_detail::FinalSpeedLimit(distance);
+    const auto wanted=TranslationPI(dx,dy,cap,
         intermediate?navigation_config::MIN_PASS_SPEED_MMPS:0,m.dt);
-    const auto ramped=navigation_detail::RampVelocity({worldVX_,worldVY_},wanted,navigation_config::ACCEL_MMPS2*rampDt);
+    const bool slowing=!intermediate && std::hypot(wanted.x,wanted.y)<std::hypot(worldVX_,worldVY_);
+    const double acceleration=slowing?navigation_config::FINAL_DECEL_MMPS2:navigation_config::ACCEL_MMPS2;
+    const auto ramped=navigation_detail::RampVelocity({worldVX_,worldVY_},wanted,acceleration*rampDt);
     worldVX_=ramped.x; worldVY_=ramped.y;
   }
   const double angle=robot_geometry::ArenaAngle(m.pose.headingRad),co=std::cos(angle),si=std::sin(angle);
