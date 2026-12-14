@@ -92,14 +92,12 @@ static constexpr double BACKWARD_AFTER_TAPE_MM=150;
 // Increase headroom for more speed; increase ramp time for gentler acceleration.
 static constexpr double RETREAT_TRANSLATION_HEADROOM=SCAN_TRANSLATION_HEADROOM;
 static constexpr double RETREAT_TRANSLATION_RAMP_S=SCAN_TRANSLATION_RAMP_S;
-// Heading correction during retreat is disabled for now.
-static constexpr double RETREAT_HEADING_KP=0;
 // Abort only if encoder travel cannot finish within this interval.
 static constexpr double RETREAT_TIMEOUT_S=20;
 static_assert(BACKWARD_AFTER_TAPE_MM>0 && RETREAT_TRANSLATION_HEADROOM>=0 &&
     RETREAT_TRANSLATION_HEADROOM<=1 && RETREAT_TRANSLATION_RAMP_S>0 &&
-    RETREAT_HEADING_KP==0 && RETREAT_TIMEOUT_S>0,
-    "Retreat distance/ramp/timeout must be valid and heading correction must remain disabled");
+    RETREAT_TIMEOUT_S>0,
+    "Retreat distance/ramp/timeout must be valid");
 }
 
 // ============================================================================

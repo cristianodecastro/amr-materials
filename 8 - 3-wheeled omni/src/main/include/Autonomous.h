@@ -62,11 +62,6 @@ constexpr double RearHeadingStep(double innovationRad,bool storagePrecision=fals
       std::fabs(errorDeg)>navigation_config::SONAR_HEADING_MAX_DIFFERENCE_DEG) return 0;
   return std::max(-limit,std::min(limit,errorDeg*blend))*robot_geometry::PI/180;
 }
-constexpr RobotPose BackwardGoal(const RobotPose& pose,double distanceMM) {
-  // Arena 0 points north, positive yaw turns west.
-  return {pose.x_MM+distanceMM*std::sin(pose.headingRad),
-      pose.y_MM-distanceMM*std::cos(pose.headingRad),pose.headingRad};
-}
 constexpr double BackwardProgressMM(const RobotPose& start,const RobotPose& pose) {
   // Signed distance on the starting backward axis; side slip cannot finish it.
   return (pose.x_MM-start.x_MM)*std::sin(start.headingRad)-
@@ -113,7 +108,7 @@ struct MotionInput {
 };
 class HeadingMotionControl {
  public:
-  void Reset() { opposed_=commandTime_=lastRequest_=lastMeasured_=0; direction_=0; holdRecheck_=0; integral_.Reset(); }
+  void Reset() { opposed_=commandTime_=0; direction_=0; holdRecheck_=0; integral_.Reset(); }
   void ResetIntegral() { integral_.Reset(); }
   double Request(double error,double oldYaw,double measuredYaw,double dt,
       double deadband=heading_control_config::HOLD_HEADING_DEADBAND_RAD,
@@ -121,11 +116,9 @@ class HeadingMotionControl {
       double maxYaw=heading_control_config::HOLD_HEADING_MAX_YAW_RADPS,double minYaw=0,
       double ki=navigation_config::HEADING_KI,double acceleration=heading_control_config::HOLD_YAW_ACCEL_RADPS2);
   std::string CheckFeedback(double previousRequest,double measuredYaw,double dt);
-  double FeedbackRequest() const { return lastRequest_; }
-  double FeedbackMeasured() const { return lastMeasured_; }
  private:
   double opposed_=0;
-  double commandTime_=0,lastRequest_=0,lastMeasured_=0;
+  double commandTime_=0;
   double holdRecheck_=0;
   int direction_=0;
   IntegralCorrection integral_;
@@ -345,21 +338,19 @@ class GoalNavigationRoutine {
 };
 
 
-// Continuous robot-right tape seek; corrections finish only with fresh Cobra confirmation.
+// Seek in the configured direction until a fresh four-channel tape detection.
 class TapeSearchController {
  public:
   enum class State { Idle, Approaching, Complete, Aborted, Fault };
   void Start(const RobotPose& pose,double now,double initialLeftDirection=-1);
-  void Update(const MotionInput& motion,const LineReading& line,bool valid,double stamp,bool stationary);
+  void Update(const MotionInput& motion,const LineReading& line,bool valid,double stamp);
   void Abort();
   State GetState() const { return state_; }
   bool Running() const { return state_==State::Approaching; }
   bool Found() const { return state_==State::Complete; }
   bool Fault() const { return state_==State::Fault; }
-  double Forward() const { return forward_; }
   double Left() const { return left_; }
   double Yaw() const { return yaw_; }
-  double TravelMM() const { return travel_; }
   const std::string& Status() const { return status_; }
   static constexpr bool AboveThreshold(const double (&volts)[4],double minimum,bool valid) {
     if (!valid) return false;
@@ -383,16 +374,13 @@ class TapeSearchController {
         (volts[i]-cobra_config::COBRA_FLOOR_V[i])/(cobra_config::COBRA_TAPE_V[i]-cobra_config::COBRA_FLOOR_V[i])));
     return (levels[0]+levels[1]-levels[2]-levels[3])/2;
   }
-  static constexpr ArenaPoint RightwardRequest(double speed) {
-    // ROBOT components: +forward, +left. Right is negative left at every heading.
-    return {0,-std::max(0.0,speed)};
-  }
  private:
   void Fail(const std::string& reason);
   RobotPose startPose_{0,0,0};
   HeadingMotionControl heading_;
   State state_=State::Idle;
-  double started_=0,activeTime_=0,travel_=0,forward_=0,left_=0,yaw_=0;
+  double started_=0,activeTime_=0,left_=0,yaw_=0;
+  double UpdateSeekRamp(const LineReading& line,double oldLeft,double dt);
   double translationRamp_=0; // 0..1: shared floor to configured tape headroom
   double seekDirection_=-1; // body +left; initial search is robot-right
   bool tapeSeen_=false;
@@ -411,8 +399,6 @@ class BackwardRetreatController {
   bool Complete() const { return state_==State::Complete; }
   bool Fault() const { return state_==State::Fault; }
   double Forward() const { return forward_; }
-  double Left() const { return 0; }
-  double Yaw() const { return yaw_; }
   double TravelMM() const { return travel_; }
   const std::string& Status() const { return status_; }
  private:
@@ -420,6 +406,6 @@ class BackwardRetreatController {
   RobotPose startPose_={0,0,0};
   StoppedPoseWindow stoppedPose_;
   State state_=State::Idle;
-  double started_=0,rampTime_=0,travel_=0,forward_=0,yaw_=0;
+  double started_=0,rampTime_=0,travel_=0,forward_=0;
   std::string status_="Retreat not started";
 };

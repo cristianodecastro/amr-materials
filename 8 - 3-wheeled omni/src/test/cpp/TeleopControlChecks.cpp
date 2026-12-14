@@ -571,50 +571,32 @@ constexpr bool TapeDutyRampKeepsTranslationBounded() {
 static_assert(TapeDutyRampKeepsTranslationBounded(),"Tape uses the shared 12% floor through final Titan IO; yaw cannot boost translation");
 
 constexpr bool BackwardDutyRampHasNoLateralRequest() {
-  const double floor=wheel_drive_config::MIN_RUNNING_OUTPUT,cap=localization_config::TELEOP_MAX_MOTOR_OUTPUT;
-  for (double scale:{1.0,1.05,1.10}) for (double yaw:{-1.0,-0.01,0.0,0.01,1.0}) {
-    const auto command=motor_output::BackwardTranslation(scale,yaw);
-    const auto straight=motor_output::BackwardTranslation(scale,0);
-    if (!command.valid || command.forwardMMps>=0 || command.leftMMps!=0 ||
-        !Near(command.forwardMMps,straight.forwardMMps) ||
-        command.yawRadps*yaw<0 || Abs(command.yawRadps)>Abs(yaw)+1e-9) return false;
-    double leftProjection=0;
-    for (int i=0;i<3;++i) {
-      const double base=drive_kinematics::WheelSpeedMMps(i,command.forwardMMps,0,0)/localization_config::MAX_WHEEL_SPEED_MMPS;
-      const double mixed=drive_kinematics::WheelSpeedMMps(i,command.forwardMMps,0,command.yawRadps)/localization_config::MAX_WHEEL_SPEED_MMPS;
-      leftProjection+=drive_kinematics::WheelSpeedMMps(i,0,1,0)*mixed;
-      const int actual=motor_output::RetreatTitanPercent(i,command.forwardMMps,mixed,cap);
-      if (Abs(mixed)>cap+1e-9 || std::abs(actual)>cap*100+1e-9) return false;
-      if (i==1) {
-        if (Abs(base)>1e-9 || actual!=motor_output::TitanPercent(mixed*localization_config::WHEEL_MOTOR_SIGN[i],cap) ||
-            std::abs(actual)>=floor*100) return false;
-      } else {
-        if (Abs(base)<floor-1e-9 ||
-            Abs(base)>floor*(1+position_driver_config::RETREAT_TRANSLATION_HEADROOM)+1e-9 ||
-            Abs(mixed)<floor-1e-9 || std::abs(actual)<floor*100-1e-9) return false;
-      }
-    }
-    if (Abs(leftProjection)>1e-9) return false;
+  const double floor=wheel_drive_config::MIN_RUNNING_OUTPUT;
+  for (double scale:{1.0,1.05,1.10}) {
+    const auto command=motor_output::BackwardTranslation(scale);
+    if (!command.valid || command.forwardMMps>=0 || command.leftMMps!=0 || command.yawRadps!=0) return false;
+    double desired[3]={},counts[3]={};
+    for (int i=0;i<3;++i)
+      desired[i]=drive_kinematics::WheelSpeedMMps(i,command.forwardMMps,0,0);
+    WheelDriveController wheels;
+    wheels.UpdateAutonomous(desired,counts,0.02,localization_config::TELEOP_MAX_MOTOR_OUTPUT);
+    if (!Near(wheels.Output(0),floor*scale) || wheels.Output(1)!=0 ||
+        !Near(wheels.Output(2),-floor*scale)) return false;
   }
-  // The correction exception is unavailable to normal drive, forward travel,
-  // stationary yaw-only motion, or either wheel providing backward translation.
-  for (int i=0;i<3;++i) {
-    if (std::abs(motor_output::WheelTitanPercent(i,0.01,cap))!=12 ||
-        std::abs(motor_output::RetreatTitanPercent(i,100,0.01,cap))!=12 ||
-        std::abs(motor_output::RetreatTitanPercent(i,0,0.01,cap))!=12 ||
-        motor_output::RetreatTitanPercent(i,-100,0,cap)!=0) return false;
-    if (i!=1 && std::abs(motor_output::RetreatTitanPercent(i,-100,0.01,cap))!=12) return false;
-  }
-  return motor_output::RetreatTitanPercent(1,-100,0.01,cap)==-1 &&
-      !motor_output::BackwardTranslation(1,std::numeric_limits<double>::quiet_NaN()).valid;
+  return !motor_output::BackwardTranslation(std::numeric_limits<double>::quiet_NaN()).valid;
 }
-static_assert(BackwardDutyRampHasNoLateralRequest(),"Retreat preserves backward speed and zero lateral request; only the yaw-only rear wheel bypasses the global floor");
+static_assert(BackwardDutyRampHasNoLateralRequest(),"Retreat drives M0 and M2 equally and oppositely with M1 neutral");
 
+// Construct reference points for the signed-distance checks below.
+constexpr RobotPose BackwardGoal(const RobotPose& pose,double distance) {
+  return {pose.x_MM+distance*std::sin(pose.headingRad),
+          pose.y_MM-distance*std::cos(pose.headingRad),pose.headingRad};
+}
 constexpr bool BackwardProgressExcludesSidewaysAndForwardTravel() {
   for (double angle:{0.0,robot_geometry::PI/2,-robot_geometry::PI/2,robot_geometry::PI,0.4}) {
     const RobotPose start={1000,1000,angle};
-    const auto backward=navigation_detail::BackwardGoal(start,150);
-    const auto forward=navigation_detail::BackwardGoal(start,-40);
+    const auto backward=BackwardGoal(start,150);
+    const auto forward=BackwardGoal(start,-40);
     const RobotPose side={start.x_MM-200*std::cos(angle),start.y_MM-200*std::sin(angle),angle};
     const RobotPose slipped={backward.x_MM+side.x_MM-start.x_MM,backward.y_MM+side.y_MM-start.y_MM,angle};
     if (!Near(navigation_detail::BackwardProgressMM(start,backward),150) ||
@@ -649,14 +631,15 @@ constexpr bool TapeCenterAndRetreatGeometry() {
   for (double heading:{0.0,-90.0,90.0,180.0}) {
     const RobotPose start={1000,1000,heading*robot_geometry::PI/180};
     const double speed=std::fabs(motor_output::TapeTranslation(-1,1,0).leftMMps);
-    const auto request=TapeSearchController::RightwardRequest(speed);
+    const auto drive=motor_output::TapeTranslation(-1,1,0);
+    const ArenaPoint request={drive.forwardMMps,drive.leftMMps};
     if (request.y!=-speed || request.x!=0) return false;
     const double angle=start.headingRad+robot_geometry::PI/2;
     const double worldX=std::cos(angle)*request.x-std::sin(angle)*request.y;
     const double worldY=std::sin(angle)*request.x+std::cos(angle)*request.y;
     // The fixed body-right request has the correct arena projection at every heading.
     if (std::fabs(worldX*std::cos(start.headingRad)+worldY*std::sin(start.headingRad)-speed)>1e-6) return false;
-    const auto target=navigation_detail::BackwardGoal(start,distance);
+    const auto target=BackwardGoal(start,distance);
     if (std::fabs(std::hypot(target.x_MM-start.x_MM,target.y_MM-start.y_MM)-distance)>1e-6 ||
         target.headingRad!=start.headingRad) return false;
     if ((heading==0 && target.y_MM>=start.y_MM) || (heading==-90 && target.x_MM>=start.x_MM) ||
@@ -675,8 +658,8 @@ constexpr bool BothStorageTapeTasksAreMirrored() {
   const double x1=-std::cos(a)*TapeSeekDirection(TAPE_STORAGE_1),y1=-std::sin(a)*TapeSeekDirection(TAPE_STORAGE_1);
   const double x3=-std::cos(b)*TapeSeekDirection(TAPE_STORAGE_3),y3=-std::sin(b)*TapeSeekDirection(TAPE_STORAGE_3);
   if (std::fabs(x1)>1e-9 || std::fabs(x3)>1e-9 || y1>=0 || y3>=0) return false;
-  const auto retreat1=navigation_detail::BackwardGoal({TAPE_STORAGE_1.xMM,TAPE_STORAGE_1.yMM,a},BACKWARD_AFTER_TAPE_MM);
-  const auto retreat3=navigation_detail::BackwardGoal({TAPE_STORAGE_3.xMM,TAPE_STORAGE_3.yMM,b},BACKWARD_AFTER_TAPE_MM);
+  const auto retreat1=BackwardGoal({TAPE_STORAGE_1.xMM,TAPE_STORAGE_1.yMM,a},BACKWARD_AFTER_TAPE_MM);
+  const auto retreat3=BackwardGoal({TAPE_STORAGE_3.xMM,TAPE_STORAGE_3.yMM,b},BACKWARD_AFTER_TAPE_MM);
   return std::fabs(retreat1.x_MM-350)<1e-9 && std::fabs(retreat3.x_MM-1650)<1e-9;
 }
 static_assert(BothStorageTapeTasksAreMirrored(),"Only ST1/ST3 run tape tasks; their initial searches and 150mm backward retreats are physically mirrored");

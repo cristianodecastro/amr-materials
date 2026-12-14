@@ -507,25 +507,24 @@ void RobotSubsystem::StopPositionDriver(const std::string& status) {
   if (navigation_.IsRunning()) navigation_.Abort();
   hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
 }
-void RobotSubsystem::UpdateBackwardRetreat(const MotionInput& motion,bool stationary,double now,double dt) {
-  backwardRetreat_.Update(motion,stationary);
+void RobotSubsystem::UpdateBackwardRetreat(const NavigationInput& in) {
+  backwardRetreat_.Update(in.motion,GoalNavigationRoutine::StationaryForReference(in));
   positionStatus_=backwardRetreat_.Status()+" | "+DisplayNumber(backwardRetreat_.TravelMM(),0)+
       "/"+DisplayNumber(position_driver_config::BACKWARD_AFTER_TAPE_MM,0)+" mm";
   if (backwardRetreat_.Fault()) { StopPositionDriver(positionStatus_); return; }
   hardware_.SetAutonomousDriveEnabled(backwardRetreat_.Running());
   if (backwardRetreat_.Running())
-    hardware_.DriveRetreatRobotRelative(backwardRetreat_.Forward(),backwardRetreat_.Yaw(),
-        localization_config::TELEOP_MAX_MOTOR_OUTPUT,dt);
+    hardware_.DriveRetreatRobotRelative(backwardRetreat_.Forward(),localization_config::TELEOP_MAX_MOTOR_OUTPUT,in.motion.dt);
   else hardware_.StopDrive();
   if (hardware_.HasDriveFault()) { StopPositionDriver(hardware_.GetDriveStatus()); return; }
   if (backwardRetreat_.Complete()) {
-    positionStage_=PositionStage::Next; positionStageTime_=now;
+    positionStage_=PositionStage::Next;
     positionStatus_="Tape found and backward retreat complete; continuing route";
   }
 }
 void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool nextTask) {
   const auto enter=[&](PositionStage stage,const std::string& status) {
-    positionStage_=stage; positionStageTime_=now; positionStatus_=status;
+    positionStage_=stage; positionStatus_=status;
   };
   if (start && !PositionDriverRunning()) {
     if (!autonomousSession_ || !frc::DriverStation::GetInstance().IsDSAttached()) {
@@ -637,15 +636,14 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
     auto in=NavigationSample(now,dt);
     // Only encoder/gyro odometry, heading and Cobra enter the tape controller.
     // Range readings remain available for display, never correction here.
-    tapeSearch_.Update(in.motion,line_,line_.communicationValid && cobraCheck_.Ready() && cobraCheck_.VoltagesValid(),lastCobraTime_,
-        GoalNavigationRoutine::StationaryForReference(in));
+    tapeSearch_.Update(in.motion,line_,cobraCheck_.Ready() && cobraCheck_.VoltagesValid(),lastCobraTime_);
     positionStatus_=tapeSearch_.Status();
     if (tapeSearch_.Fault()) { StopPositionDriver(positionStatus_); return; }
     if (tapeSearch_.Found()) {
       if (!backwardRetreat_.Start(in.motion.pose,now)) { StopPositionDriver(backwardRetreat_.Status()); return; }
-      positionStage_=PositionStage::Retreat; positionStageTime_=now;
-      positionStatus_="Tape found; backward retreat begins now";
-      UpdateBackwardRetreat(in.motion,GoalNavigationRoutine::StationaryForReference(in),now,dt);
+      positionStage_=PositionStage::Retreat;
+      // Send the first backward command in the same frame as tape detection.
+      UpdateBackwardRetreat(in);
       return;
     }
     hardware_.SetAutonomousDriveEnabled(tapeSearch_.Running());
@@ -658,7 +656,7 @@ void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool n
   }
   if (positionStage_==PositionStage::Retreat) {
     const auto in=NavigationSample(now,dt);
-    UpdateBackwardRetreat(in.motion,GoalNavigationRoutine::StationaryForReference(in),now,dt);
+    UpdateBackwardRetreat(in);
     return;
   }
 }

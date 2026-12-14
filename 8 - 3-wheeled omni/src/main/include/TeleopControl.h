@@ -595,8 +595,7 @@ inline constexpr SlowDriveRequest SlowTranslation(double forwardDirection,double
     const double base=drive_kinematics::WheelSpeedMMps(i,forward,left,0)/localization_config::MAX_WHEEL_SPEED_MMPS;
     const double yawSlope=localization_config::WHEEL_CENTER_RADIUS_MM[i]/localization_config::MAX_WHEEL_SPEED_MMPS;
     if (!std::isfinite(yawSlope) || yawSlope<=0 || std::fabs(base)>cap+1e-9) return {};
-    // A wheel neutral in translation carries yaw only. Retreat explicitly
-    // permits this correction below the floor; translating wheels retain it.
+    // Only wheels participating in translation need a minimum duty.
     const bool neutral=std::fabs(base)<1e-6;
     const double minimum=neutral?-cap:(base>0?floor:-cap);
     const double maximum=neutral?cap:(base>0?cap:-floor);
@@ -614,18 +613,9 @@ inline constexpr SlowDriveRequest TapeTranslation(double direction,double scale,
   return SlowTranslation(0,direction<0?-1:(direction>0?1:0),scale,requestedYaw,
       position_driver_config::SCAN_TRANSLATION_HEADROOM,cap);
 }
-inline constexpr SlowDriveRequest BackwardTranslation(double scale,double requestedYaw,
-    double cap=localization_config::TELEOP_MAX_MOTOR_OUTPUT) {
-  return SlowTranslation(-1,0,scale,requestedYaw,position_driver_config::RETREAT_TRANSLATION_HEADROOM,cap);
-}
-inline constexpr int RetreatTitanPercent(int wheel,double forward,double output,double cap) {
-  if (wheel<0 || wheel>=localization_config::WHEEL_COUNT || !std::isfinite(forward)) return 0;
-  // Exception is scoped to backward retreat and its translation-neutral wheel.
-  // Preserve wiring polarity, cap and Titan's normal whole-percent rounding.
-  if (forward<-wheel_drive_config::COMMAND_STOP_MMPS &&
-      std::fabs(drive_kinematics::WheelSpeedMMps(wheel,forward,0,0))<1e-6)
-    return TitanPercent(output*localization_config::WHEEL_MOTOR_SIGN[wheel],cap);
-  return WheelTitanPercent(wheel,output,cap);
+// The retreat commands only backward translation. M1 stays neutral.
+inline constexpr SlowDriveRequest BackwardTranslation(double scale) {
+  return SlowTranslation(-1,0,scale,0,position_driver_config::RETREAT_TRANSLATION_HEADROOM);
 }
 }  // namespace motor_output
 

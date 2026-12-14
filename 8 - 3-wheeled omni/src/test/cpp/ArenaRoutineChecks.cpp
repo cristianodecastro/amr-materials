@@ -890,8 +890,6 @@ void YawDirectionCheckAllowsDelayedReversalButRejectsSustainedOpposition() {
     if (!fault.empty()) { faultTick=tick; REQUIRE_ARENA(fault.find("commanded CCW")!=std::string::npos); break; }
   }
   REQUIRE_ARENA(faultTick>=27 && faultTick<=30); // 300 ms response + five degrees opposite travel
-  REQUIRE_ARENA(Near(feedback.FeedbackRequest(),0.2));
-  REQUIRE_ARENA(Near(feedback.FeedbackMeasured(),robot_geometry::Radians(-20)));
   feedback.CheckFeedback(0,0,0.02);
   for (int tick=0;tick<15;++tick)
     REQUIRE_ARENA(feedback.CheckFeedback(0.2,robot_geometry::Radians(-40),0.02).empty());
@@ -945,25 +943,25 @@ void ContinuousTapeRechecksAfterEveryCorrection() {
   scan.Start(motion.pose,motion.now);
   LineReading line; line.communicationValid=true;
   for (int i=0;i<4;++i) line.volts[i]=cobra_config::COBRA_FLOOR_V[i];
-  motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,false);
+  motion.now+=motion.dt; scan.Update(motion,line,true,motion.now);
   REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Approaching && scan.Left()<0);
   const auto minimum=motor_output::TapeTranslation(-1,1,0);
   REQUIRE_ARENA(minimum.valid && Near(scan.Left(),minimum.leftMMps));
   // An arbitrary encoder displacement must not insert a short-step stop.
   motion.pose.y_MM-=20;
-  motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,false);
+  motion.now+=motion.dt; scan.Update(motion,line,true,motion.now);
   REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Approaching && scan.Left()<0);
   for (int i=0;i<3;++i) line.volts[i]=position_driver_config::CENTER_DETECT_MIN_V;
   motion.pose.headingRad+=robot_geometry::Radians(5);
-  motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,false);
+  motion.now+=motion.dt; scan.Update(motion,line,true,motion.now);
   REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Approaching && !scan.Found() && scan.Yaw()<0);
   REQUIRE_ARENA(std::fabs(scan.Yaw())<=robot_geometry::Radians(position_driver_config::SCAN_YAW_ACCEL_DPS2)*motion.dt+1e-9);
   line.volts[3]=position_driver_config::CENTER_DETECT_MIN_V;
-  motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,false);
+  motion.now+=motion.dt; scan.Update(motion,line,true,motion.now);
   REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Complete && scan.Left()==0 && scan.Yaw()==0);
   REQUIRE_ARENA(scan.Found() && !scan.Fault() && scan.Left()==0 && scan.Yaw()==0);
   scan.Start(motion.pose,motion.now);
-  motion.now+=motion.dt; scan.Update(motion,line,false,motion.now,false);
+  motion.now+=motion.dt; scan.Update(motion,line,false,motion.now);
   REQUIRE_ARENA(scan.Running() && !scan.Found() && scan.Left()==0 && scan.Yaw()==0);
 }
 void CriticalHeadingRequiresActualSettledTolerance() {
@@ -1042,32 +1040,32 @@ void BackwardRetreatUsesEncoderProjectionAndLatchesStop() {
   MotionInput motion={{500,1760,-robot_geometry::PI/2},1,0.02,true,false,false,0};
   REQUIRE_ARENA(retreat.Start(motion.pose,motion.now));
   motion.now+=motion.dt; retreat.Update(motion,false);
-  const auto minimum=motor_output::BackwardTranslation(1,0);
-  REQUIRE_ARENA(retreat.Running() && Near(retreat.Forward(),minimum.forwardMMps) && retreat.Left()==0 && retreat.Yaw()==0);
+  const auto minimum=motor_output::BackwardTranslation(1);
+  REQUIRE_ARENA(retreat.Running() && Near(retreat.Forward(),minimum.forwardMMps));
   // Fixed odometry packets: large lateral displacement does not finish retreat.
   motion.pose.y_MM+=200;
   motion.now+=motion.dt; retreat.Update(motion,false);
-  REQUIRE_ARENA(retreat.Running() && !retreat.Complete() && std::fabs(retreat.TravelMM())<1e-7 && retreat.Left()==0);
+  REQUIRE_ARENA(retreat.Running() && !retreat.Complete() && std::fabs(retreat.TravelMM())<1e-7);
   motion.pose.x_MM-=100;
   motion.pose.headingRad+=robot_geometry::Radians(2);
   motion.now+=motion.dt; retreat.Update(motion,false);
-  REQUIRE_ARENA(retreat.Forward()<0 && retreat.Left()==0 && retreat.Yaw()<=0 && Near(retreat.TravelMM(),100));
+  REQUIRE_ARENA(retreat.Forward()<0 && Near(retreat.TravelMM(),100));
   motion.pose.x_MM-=51;
   motion.now+=motion.dt; retreat.Update(motion,false);
-  REQUIRE_ARENA(retreat.Running() && retreat.Forward()==0 && retreat.Left()==0 && retreat.Yaw()==0);
+  REQUIRE_ARENA(retreat.Running() && retreat.Forward()==0);
   // Coasting/noise back below 150 mm cannot trigger a corrective forward move.
   motion.pose.x_MM+=5;
   for (int packet=0;packet<20 && retreat.Running();++packet) {
     motion.now+=motion.dt; retreat.Update(motion,true);
-    REQUIRE_ARENA(retreat.Forward()==0 && retreat.Left()==0 && retreat.Yaw()==0);
+    REQUIRE_ARENA(retreat.Forward()==0);
   }
   REQUIRE_ARENA(retreat.Complete() && !retreat.Fault());
   retreat.Start(motion.pose,motion.now);
   motion.healthy=false; motion.now+=motion.dt; retreat.Update(motion,false);
-  REQUIRE_ARENA(retreat.Fault() && retreat.Forward()==0 && retreat.Yaw()==0);
+  REQUIRE_ARENA(retreat.Fault() && retreat.Forward()==0);
   motion.healthy=true; retreat.Start(motion.pose,motion.now);
   motion.stopRequested=true; motion.now+=motion.dt; retreat.Update(motion,false);
-  REQUIRE_ARENA(!retreat.Running() && retreat.Forward()==0 && retreat.Yaw()==0);
+  REQUIRE_ARENA(!retreat.Running() && retreat.Forward()==0);
 }
 void RunActiveChecks() {
   SharpAnalogConversionAndValidity(); YawRateUsesSensorSampleTime();

@@ -41,8 +41,7 @@ class Hardware {
   // Tape controller bounds translation at the shared floor; yaw-only recovery
   // uses the normal mixer with that same floor through the final Titan output.
   void DriveTapeRobotRelative(double left,double yawRadps,double maxOutput,double dt);
-  // Backward-only; the translation-neutral wheel may use sub-floor yaw PWM.
-  void DriveRetreatRobotRelative(double forward,double yawRadps,double maxOutput,double dt);
+  void DriveRetreatRobotRelative(double forward,double maxOutput,double dt);
   double GetWheelMeasuredMMps(int i) const { return wheelDrive_.MeasuredMMps(i); }
   bool HasDriveFault() const { return wheelDrive_.HasFault(); }
   std::string GetDriveStatus() const;
@@ -78,8 +77,7 @@ class Hardware {
   LineReading ReadLine();
 
  private:
-  enum class DriveOutputProfile { Normal, Tape, Retreat };
-  void WriteWheelPercent(int wheel,int percent);
+  enum class DriveOutputProfile { Normal, SlowTranslation };
   static bool TeleopMotorMotionAllowed();
   bool AutonomousMotorMotionAllowed() const;
   bool DriveMotorMotionAllowed() const;
@@ -187,7 +185,7 @@ class RobotSubsystem : public frc2::SubsystemBase {
   void InitializeNavigationDashboard();
   void InitializeManipulatorDashboard();
   void UpdatePositionDriver(double now,double dt,bool start,bool nextTask);
-  void UpdateBackwardRetreat(const MotionInput& motion,bool stationary,double now,double dt);
+  void UpdateBackwardRetreat(const NavigationInput& in);
   bool PositionDriverRunning() const;
   void StopPositionDriver(const std::string& status);
   void BeginLiftCalibration(double now,bool automatic);
@@ -208,7 +206,6 @@ class RobotSubsystem : public frc2::SubsystemBase {
   BackwardRetreatController backwardRetreat_;
   unsigned nextPosition_=0;
   int activePosition_=-1;
-  double positionStageTime_=0;
   std::string positionStatus_="Route is configured in RobotConfig.h; enable Autonomous, then Run";
   nt::NetworkTableEntry nextTask_,goToGoal_,stopNavigation_;
 

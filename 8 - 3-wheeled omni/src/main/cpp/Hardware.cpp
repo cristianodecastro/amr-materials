@@ -113,11 +113,8 @@ double Hardware::GetWheelEncoderRaw(int wheel) {
 }
 
 void Hardware::SetWheelPwm(int wheel, double output,double maxOutput,double runningFloor) {
-  const int percent=motor_output::WheelTitanPercent(wheel,output,
+  int percent=motor_output::WheelTitanPercent(wheel,output,
       std::min(maxOutput,localization_config::TELEOP_MAX_MOTOR_OUTPUT),runningFloor);
-  WriteWheelPercent(wheel,percent);
-}
-void Hardware::WriteWheelPercent(int wheel,int percent) {
   if (wheel < 0 || wheel >= localization_config::WHEEL_COUNT) return;
   if (!DriveMotorMotionAllowed()) percent=0;
   const double limited=motor_output::TitanSetArgument(percent);
@@ -153,12 +150,12 @@ void Hardware::DriveAutonomousRobotRelative(double forward,double left,double ya
 }
 
 void Hardware::DriveTapeRobotRelative(double left,double yawRadps,double maxOutput,double dt) {
-  DriveWithContext(0,left,yawRadps,maxOutput,dt,WheelDriveContext::Autonomous,DriveOutputProfile::Tape);
+  DriveWithContext(0,left,yawRadps,maxOutput,dt,WheelDriveContext::Autonomous,DriveOutputProfile::SlowTranslation);
 }
 
-void Hardware::DriveRetreatRobotRelative(double forward,double yawRadps,double maxOutput,double dt) {
+void Hardware::DriveRetreatRobotRelative(double forward,double maxOutput,double dt) {
   if (forward>0) { StopDrive(); return; }
-  DriveWithContext(forward,0,yawRadps,maxOutput,dt,WheelDriveContext::Autonomous,DriveOutputProfile::Retreat);
+  DriveWithContext(forward,0,0,maxOutput,dt,WheelDriveContext::Autonomous,DriveOutputProfile::SlowTranslation);
 }
 
 void Hardware::DriveWithContext(double forward,double left,double yawRadps,
@@ -190,12 +187,7 @@ void Hardware::DriveWithContext(double forward,double left,double yawRadps,
   // Common floor boosting here would defeat the narrow translation ramp.
   // Encoder monitoring, final polarity, global floor, cap and mode gates still apply.
   if (!teleop && !boundedTranslation) motor_output::PrepareAutonomousVector(output,maxOutput,runningFloor);
-  for (int i=0;i<3;++i) {
-    if (profile==DriveOutputProfile::Retreat)
-      WriteWheelPercent(i,motor_output::RetreatTitanPercent(i,forward,output[i],
-          std::min(maxOutput,localization_config::TELEOP_MAX_MOTOR_OUTPUT)));
-    else SetWheelPwm(i,output[i],maxOutput,runningFloor);
-  }
+  for (int i=0;i<3;++i) SetWheelPwm(i,output[i],maxOutput,runningFloor);
 }
 
 std::string Hardware::GetDriveStatus() const {
