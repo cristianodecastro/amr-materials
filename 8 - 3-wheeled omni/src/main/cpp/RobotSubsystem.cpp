@@ -11,14 +11,14 @@
 #include <sstream>
 #include <iomanip>
 
-namespace {
 // Presentation only: keep readable precision without changing control samples.
-std::string DisplayNumber(double value,int decimals=1) {
+std::string RobotSubsystem::DisplayNumber(double value,int decimals) {
   if (!std::isfinite(value)) return "--";
   std::ostringstream out;
   out<<std::fixed<<std::setprecision(decimals)<<value;
   return out.str();
 }
+namespace {
 std::string DisplayWallInput(double value) {
   // Keep the former std::to_string precision in editable inputs; only remove
   // redundant trailing zeros so preset wall coordinates fit their text tiles.
@@ -42,15 +42,6 @@ void RobotSubsystem::InitializeDashboard() {
   InitializeNavigationDashboard();
   InitializeSensingDashboard();
   InitializeManipulatorDashboard();
-}
-void RobotSubsystem::EnterAutonomous() {
-  const bool keepReference=navigation_.HasReference();
-  StopAll();
-  localization_.SetAutonomousMode(true);
-  autonomousSession_=true; routineNotice_.clear();
-  if (!keepReference) navigation_.Enter();
-  peakControlDt_=0;
-  if (lift_config::CALIBRATE_ON_FIRST_AUTONOMOUS && !autoLiftInitialized_) BeginLiftCalibration(frc::Timer::GetFPGATimestamp(),true);
 }
 void RobotSubsystem::StopAll() {
   if (PositionDriverRunning()) StopPositionDriver("Position sequence cancelled by mode/Disable");
@@ -232,80 +223,6 @@ void RobotSubsystem::UpdateTeleopServos() {
       present && driver_.GetRawButton(servo_config::L1_BUTTON),present && driver_.GetRawButton(servo_config::R1_BUTTON));
   for (int i=0;i<2;++i) hardware_.SetServoAngle(i,servoTeleop_.TargetDegrees(i),servoTeleop_.OutputEnabled(i));
 }
-NavigationInput RobotSubsystem::NavigationSample(double now,double dt,bool referenceOnly) {
-  NavigationInput in;
-  in.driveOutputsZero=true;
-  for (int i=0;i<localization_config::WHEEL_COUNT;++i)
-    in.driveOutputsZero=in.driveOutputsZero && hardware_.GetWheelCommand(i)==0;
-  in.stoppedSince=driveStoppedSince_;
-  const bool station=frc::DriverStation::GetInstance().IsDSAttached(),imu=hardware_.IsImuConnected();
-  // A sensor reset can recover old odometry faults; it still requires live IMU,
-  // Control Station and valid clock/range samples. Travel requires full odometry.
-  const bool calibrating=!hardware_.IsImuReady(),odometry=referenceOnly || localization_.IsHealthy();
-  in.motion={localization_.GetPose(),now,dt,
-      imu && !calibrating && odometry && station,false,false,
-      robot_geometry::Radians(localization_.YawRateDegreesPerSecond())};
-  in.forwardMMps=localization_.GetBodyVelocityX_MMps(); in.leftMMps=localization_.GetBodyVelocityY_MMps();
-  if (!station) in.healthIssue="Control Station disconnected";
-  else if (!imu) in.healthIssue="IMU disconnected";
-  else if (calibrating) in.healthIssue=hardware_.GetImuStatus();
-  else if (!odometry) in.healthIssue=std::string("Odometry: ")+localization_.OdometryFaultReason();
-  in.rangeMM[0]=irReading_[0].distanceMM; in.valid[0]=irReading_[0].valid; in.stamp[0]=lastSensorTime_;
-  in.rangeMM[2]=irReading_[1].distanceMM; in.valid[2]=irReading_[1].valid; in.stamp[2]=lastSensorTime_;
-  // Navigation alternates IR/sonar: left IR, rear-left, right IR, rear-right.
-  for (int i=0;i<localization_config::SONAR_COUNT;++i) {
-    const int sensor=2*i+1;
-    in.rangeMM[sensor]=sonarRanges_MM_[i]; in.valid[sensor]=sonarRangeValid_[i]; in.stamp[sensor]=sonarReadTime_[i];
-  }
-  return in;
-}
-void RobotSubsystem::UpdateNavigation(double now,double dt,bool reference) {
-  const bool referenceOnly=reference || navigation_.GetState()==GoalNavigationRoutine::State::Reference;
-  auto in=NavigationSample(now,dt,referenceOnly);
-  if (reference) {
-    if (navigation_.IsRunning() && navigation_.GetState()!=GoalNavigationRoutine::State::Reference)
-      routineNotice_="Stop before reinitializing";
-    else {
-      PoseInitialization settings;
-      const auto& start=position_driver_config::INITIAL_POSITION;
-      settings.xMM=start.wallXMM; settings.yMM=start.wallYMM;
-      settings.setHeading=position_driver_config::SET_INITIAL_HEADING;
-      settings.headingDeg=start.headingDeg;
-      settings.useArea=true;
-      settings.seedPosition=true; // Initialize means the robot is at this configured placement
-      settings.areaPose={start.xMM,start.yMM,robot_geometry::Radians(start.headingDeg)};
-      navigation_.InitializePose(settings);
-    }
-  }
-  if (hardware_.HasDriveFault() && (navigation_.GetState()==GoalNavigationRoutine::State::Driving ||
-      navigation_.GetState()==GoalNavigationRoutine::State::AligningHeading))
-    navigation_.Fail(hardware_.GetDriveStatus());
-
-  navigation_.Update(in);
-  if (navigation_.NeedsPositionCorrection()) {
-    // This transaction is entirely neutral. Only after localization commits
-    // the delta may the route scheduler release a new movement on a later tick.
-    hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
-    localization_.CorrectAutonomousPose(navigation_.PositionCorrection(),navigation_.HeadingCorrectionRad());
-    navigation_.ConfirmPositionCorrection();
-  }
-  if (navigation_.NeedsPoseReset()) {
-    localization_.ApplyReference(navigation_.RequestedPose(),navigation_.NeedsHeadingReset(),navigation_.HeadingCorrectionRad());
-    navigation_.ConfirmReference();
-  }
-  const bool drive=navigation_.GetState()==GoalNavigationRoutine::State::Driving ||
-      navigation_.GetState()==GoalNavigationRoutine::State::AligningHeading;
-  hardware_.SetAutonomousDriveEnabled(drive);
-  if (drive) {
-    hardware_.DriveAutonomousRobotRelative(navigation_.Forward(),navigation_.Left(),navigation_.Yaw(),
-        localization_config::TELEOP_MAX_MOTOR_OUTPUT,dt);
-    if (hardware_.HasDriveFault()) {
-      navigation_.Fail(hardware_.GetDriveStatus());
-      hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
-    }
-  } else hardware_.StopDrive();
-}
-
 void RobotSubsystem::UpdateTeleopDrive(double dt) {
   auto& ds=frc::DriverStation::GetInstance();
   const bool attached=ds.IsDSAttached();
@@ -498,165 +415,4 @@ void RobotSubsystem::InitializeNavigationDashboard() {
   stopNavigation_=tab.Add("Stop",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
       .WithPosition(7,3).WithSize(1,1).GetEntry();
   nextTask_.SetBoolean(false); goToGoal_.SetBoolean(false); stopNavigation_.SetBoolean(false);
-}
-bool RobotSubsystem::PositionDriverRunning() const {
-  return positionStage_>=PositionStage::WaitingLift && positionStage_<=PositionStage::Retreat;
-}
-void RobotSubsystem::StopPositionDriver(const std::string& status) {
-  tapeSearch_.Abort(); backwardRetreat_.Abort(); positionStage_=PositionStage::Stopped; positionStatus_=status; routineNotice_.clear();
-  if (navigation_.IsRunning()) navigation_.Abort();
-  hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
-}
-void RobotSubsystem::UpdateBackwardRetreat(const NavigationInput& in) {
-  backwardRetreat_.Update(in.motion,GoalNavigationRoutine::StationaryForReference(in));
-  positionStatus_=backwardRetreat_.Status()+" | "+DisplayNumber(backwardRetreat_.TravelMM(),0)+
-      "/"+DisplayNumber(position_driver_config::BACKWARD_AFTER_TAPE_MM,0)+" mm";
-  if (backwardRetreat_.Fault()) { StopPositionDriver(positionStatus_); return; }
-  hardware_.SetAutonomousDriveEnabled(backwardRetreat_.Running());
-  if (backwardRetreat_.Running())
-    hardware_.DriveRetreatRobotRelative(backwardRetreat_.Forward(),localization_config::TELEOP_MAX_MOTOR_OUTPUT,in.motion.dt);
-  else hardware_.StopDrive();
-  if (hardware_.HasDriveFault()) { StopPositionDriver(hardware_.GetDriveStatus()); return; }
-  if (backwardRetreat_.Complete()) {
-    positionStage_=PositionStage::Next;
-    positionStatus_="Tape found and backward retreat complete; continuing route";
-  }
-}
-void RobotSubsystem::UpdatePositionDriver(double now,double dt,bool start,bool nextTask) {
-  const auto enter=[&](PositionStage stage,const std::string& status) {
-    positionStage_=stage; positionStatus_=status;
-  };
-  if (start && !PositionDriverRunning()) {
-    if (!autonomousSession_ || !frc::DriverStation::GetInstance().IsDSAttached()) {
-      positionStatus_="Enable Autonomous before Run"; return;
-    }
-    nextPosition_=0; activePosition_=-1; // ROUTE and follow-up settings come only from the compiled header.
-    tapeSearch_=TapeSearchController{};
-    backwardRetreat_=BackwardRetreatController{};
-    navigation_.Enter(); routineNotice_.clear();
-    hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
-    enter(PositionStage::WaitingLift,"Waiting for lift initialization");
-  }
-  if (nextTask) {
-    routineNotice_.clear();
-    if (positionStage_==PositionStage::AwaitingTask) {
-      enter(PositionStage::PreparingTape,"Next task: preparing tape centring");
-    } else if (!PositionDriverRunning()) routineNotice_="Press Run to initialize and reach the tape approach first";
-  }
-  if (!PositionDriverRunning()) return;
-  if (positionStage_==PositionStage::AwaitingTask) {
-    hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive(); return;
-  }
-  if (positionStage_==PositionStage::PreparingTape) {
-    hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
-    if (!GoalNavigationRoutine::StationaryForReference(NavigationSample(now,dt))) return;
-    const auto& goal=position_driver_config::ROUTE[activePosition_];
-    if (!navigation_.StartHeadingAlignment(robot_geometry::Radians(goal.headingDeg),NavigationSample(now,dt),
-        robot_geometry::Radians(position_driver_config::SCAN_MAX_YAW_RATE_DPS),
-        robot_geometry::Radians(position_driver_config::SCAN_YAW_ACCEL_DPS2))) {
-      StopPositionDriver(navigation_.Status()); return;
-    }
-    enter(PositionStage::AlignTapeHeading,"Before tape: checking the configured critical heading");
-    return;
-  }
-  if (positionStage_==PositionStage::AlignTapeHeading) {
-    UpdateNavigation(now,dt);
-    positionStatus_="Before tape: "+navigation_.Status();
-    if (navigation_.GetState()==GoalNavigationRoutine::State::Fault || navigation_.GetState()==GoalNavigationRoutine::State::Aborted) {
-      StopPositionDriver(navigation_.Status()); return;
-    }
-    if (navigation_.GetState()!=GoalNavigationRoutine::State::Complete) return;
-    auto scanPose=localization_.GetPose();
-    // Set the CONTROL TARGET to the code-defined heading, not a measured
-    // coast error. This never resets/overwrites the gyro or odometry angle.
-    scanPose.headingRad=robot_geometry::Radians(position_driver_config::ROUTE[activePosition_].headingDeg);
-    tapeSearch_.Start(scanPose,now,position_driver_config::TapeSeekDirection(position_driver_config::ROUTE[activePosition_]));
-    enter(PositionStage::Scan,"Critical heading settled; seeking the storage tape");
-    return;
-  }
-  if (positionStage_==PositionStage::WaitingLift) {
-    hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
-    if (autoLiftStartupActive_ || liftCalibration_.Running()) return;
-    if (lift_config::CALIBRATE_ON_FIRST_AUTONOMOUS && !autoLiftInitialized_) {
-      StopPositionDriver("Lift initialization incomplete; press Calibrate lift, then Run"); return;
-    }
-    if (navigation_.HasReference()) enter(PositionStage::Next,"Starting position sequence");
-    else {
-      UpdateNavigation(now,dt,true);
-      enter(PositionStage::InitialReference,"Applying optional stopped references from RobotConfig.h");
-    }
-  }
-  if (positionStage_==PositionStage::InitialReference) {
-    UpdateNavigation(now,dt);
-    positionStatus_=navigation_.InitializationStatus();
-    if (navigation_.GetState()==GoalNavigationRoutine::State::Ready) enter(PositionStage::Next,"Position initialized");
-    else return;
-  }
-  if (positionStage_==PositionStage::Next) {
-    if (nextPosition_>=position_driver_config::ROUTE_COUNT) {
-      enter(PositionStage::Complete,"Route complete: ST1/ST3 tape tasks and backward retreats finished");
-      return;
-    }
-    // Explicit guide positions are continuous pass-throughs; named task positions
-    // are stops. The last guide, if no task follows, is itself a final stop.
-    std::vector<RobotPose> guides;
-    std::vector<double> guideHeadingTolerances;
-    while (nextPosition_+1<position_driver_config::ROUTE_COUNT && !position_driver_config::ROUTE[nextPosition_].stop) {
-      const auto& guide=position_driver_config::ROUTE[nextPosition_++];
-      guides.push_back({guide.xMM,guide.yMM,robot_geometry::Radians(guide.headingDeg)});
-      guideHeadingTolerances.push_back(robot_geometry::Radians(guide.passHeadingToleranceDeg));
-    }
-    activePosition_=nextPosition_++;
-    const auto& goal=position_driver_config::ROUTE[activePosition_];
-    if (!navigation_.StartGoal({goal.xMM,goal.yMM,robot_geometry::Radians(goal.headingDeg)},NavigationSample(now,dt),
-        guides,goal.wallXMM,goal.wallYMM,goal.requireSettledHeading,guideHeadingTolerances,goal.alignRearWallHeading)) {
-      StopPositionDriver(navigation_.Status()); return;
-    }
-    enter(PositionStage::Driving,std::string("To ")+goal.name);
-  }
-  if (positionStage_==PositionStage::Driving) {
-    UpdateNavigation(now,dt);
-    const auto goal=position_driver_config::ROUTE[activePosition_];
-    const unsigned first=static_cast<unsigned>(activePosition_)-navigation_.IntermediateCount();
-    const auto& target=position_driver_config::ROUTE[first+navigation_.LegIndex()];
-    positionStatus_=std::string("To ")+target.name+" ("+DisplayNumber(target.xMM,0)+","+
-        DisplayNumber(target.yMM,0)+","+DisplayNumber(target.headingDeg,0)+") | "+navigation_.Status();
-    if (navigation_.GetState()==GoalNavigationRoutine::State::Fault || navigation_.GetState()==GoalNavigationRoutine::State::Aborted) {
-      StopPositionDriver(navigation_.Status()); return;
-    }
-    if (navigation_.GetState()==GoalNavigationRoutine::State::Complete) {
-      if (position_driver_config::TapeSeekDirection(goal)!=0) {
-        enter(position_driver_config::AUTO_START_TAPE_TASKS?PositionStage::PreparingTape:PositionStage::AwaitingTask,
-            std::string(goal.name)+": ready for tape seek and backward retreat");
-      } else enter(PositionStage::Next,std::string(goal.name)+": goal and stopped reference complete");
-    }
-    return;
-  }
-  if (positionStage_==PositionStage::Scan) {
-    auto in=NavigationSample(now,dt);
-    // Only encoder/gyro odometry, heading and Cobra enter the tape controller.
-    // Range readings remain available for display, never correction here.
-    tapeSearch_.Update(in.motion,line_,cobraCheck_.Ready() && cobraCheck_.VoltagesValid(),lastCobraTime_);
-    positionStatus_=tapeSearch_.Status();
-    if (tapeSearch_.Fault()) { StopPositionDriver(positionStatus_); return; }
-    if (tapeSearch_.Found()) {
-      if (!backwardRetreat_.Start(in.motion.pose,now)) { StopPositionDriver(backwardRetreat_.Status()); return; }
-      positionStage_=PositionStage::Retreat;
-      // Send the first backward command in the same frame as tape detection.
-      UpdateBackwardRetreat(in);
-      return;
-    }
-    hardware_.SetAutonomousDriveEnabled(tapeSearch_.Running());
-    if (tapeSearch_.Running())
-      hardware_.DriveTapeRobotRelative(tapeSearch_.Left(),tapeSearch_.Yaw(),
-          localization_config::TELEOP_MAX_MOTOR_OUTPUT,dt);
-    else hardware_.StopDrive();
-    if (hardware_.HasDriveFault()) { StopPositionDriver(hardware_.GetDriveStatus()); return; }
-    return;
-  }
-  if (positionStage_==PositionStage::Retreat) {
-    const auto in=NavigationSample(now,dt);
-    UpdateBackwardRetreat(in);
-    return;
-  }
 }

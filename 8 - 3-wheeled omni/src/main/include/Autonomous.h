@@ -279,6 +279,9 @@ class GoalNavigationRoutine {
  private:
   void Stop() { forward_=left_=yaw_=0; }
   void ResetIntegrals() { xyIntegral_[0].Reset(); xyIntegral_[1].Reset(); heading_.ResetIntegral(); }
+  void UpdateInitialReference(const NavigationInput& in);
+  void UpdateHeading(NavigationInput& in,double previousYaw);
+  void UpdateStoppedReference(const NavigationInput& in);
   void BeginHeadingCheck();
   void DriveRoute(const NavigationInput& in,double previousYaw);
   void AdvanceRoute(const NavigationInput& in);
