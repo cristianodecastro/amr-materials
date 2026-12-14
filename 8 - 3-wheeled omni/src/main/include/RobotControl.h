@@ -187,6 +187,7 @@ class RobotSubsystem : public frc2::SubsystemBase {
   void InitializeNavigationDashboard();
   void InitializeManipulatorDashboard();
   void UpdatePositionDriver(double now,double dt,bool start,bool nextTask);
+  void UpdateBackwardRetreat(const MotionInput& motion,bool stationary,double now,double dt);
   bool PositionDriverRunning() const;
   void StopPositionDriver(const std::string& status);
   void BeginLiftCalibration(double now,bool automatic);
@@ -201,7 +202,7 @@ class RobotSubsystem : public frc2::SubsystemBase {
   Localization localization_{&hardware_};
   GoalNavigationRoutine navigation_;
   enum class PositionStage { Idle, WaitingLift, InitialReference, Next, Driving, AwaitingTask,
-    PreparingTape, AlignTapeHeading, Scan, VerifyTape, Retreat, Complete, Stopped };
+    PreparingTape, AlignTapeHeading, Scan, Retreat, Complete, Stopped };
   PositionStage positionStage_=PositionStage::Idle;
   TapeSearchController tapeSearch_;
   BackwardRetreatController backwardRetreat_;

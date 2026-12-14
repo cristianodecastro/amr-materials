@@ -953,22 +953,14 @@ void ContinuousTapeRechecksAfterEveryCorrection() {
   motion.pose.y_MM-=20;
   motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,false);
   REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Approaching && scan.Left()<0);
-  for (auto& v:line.volts) v=position_driver_config::CENTER_DETECT_MIN_V;
+  for (int i=0;i<3;++i) line.volts[i]=position_driver_config::CENTER_DETECT_MIN_V;
   motion.pose.headingRad+=robot_geometry::Radians(5);
   motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,false);
   REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Approaching && !scan.Found() && scan.Yaw()<0);
   REQUIRE_ARENA(std::fabs(scan.Yaw())<=robot_geometry::Radians(position_driver_config::SCAN_YAW_ACCEL_DPS2)*motion.dt+1e-9);
-  motion.pose.headingRad=-robot_geometry::PI/2;
+  line.volts[3]=position_driver_config::CENTER_DETECT_MIN_V;
   motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,false);
-  REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Settling && scan.Left()==0 && scan.Yaw()==0);
-  // A subsequent position/rotation correction that loses the pattern must recover.
-  line.volts[2]=cobra_config::COBRA_FLOOR_V[2]; line.volts[3]=cobra_config::COBRA_FLOOR_V[3];
-  motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,true);
-  REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Approaching && scan.Left()>0 && !scan.Found());
-  for (auto& v:line.volts) v=position_driver_config::CENTER_DETECT_MIN_V;
-  for (int packet=0;packet<50 && scan.Running();++packet) {
-    motion.now+=motion.dt; scan.Update(motion,line,true,motion.now,true);
-  }
+  REQUIRE_ARENA(scan.GetState()==TapeSearchController::State::Complete && scan.Left()==0 && scan.Yaw()==0);
   REQUIRE_ARENA(scan.Found() && !scan.Fault() && scan.Left()==0 && scan.Yaw()==0);
   scan.Start(motion.pose,motion.now);
   motion.now+=motion.dt; scan.Update(motion,line,false,motion.now,false);

@@ -348,12 +348,12 @@ class GoalNavigationRoutine {
 // Continuous robot-right tape seek; corrections finish only with fresh Cobra confirmation.
 class TapeSearchController {
  public:
-  enum class State { Idle, Approaching, Settling, Complete, Aborted, Fault };
+  enum class State { Idle, Approaching, Complete, Aborted, Fault };
   void Start(const RobotPose& pose,double now,double initialLeftDirection=-1);
   void Update(const MotionInput& motion,const LineReading& line,bool valid,double stamp,bool stationary);
   void Abort();
   State GetState() const { return state_; }
-  bool Running() const { return state_==State::Approaching || state_==State::Settling; }
+  bool Running() const { return state_==State::Approaching; }
   bool Found() const { return state_==State::Complete; }
   bool Fault() const { return state_==State::Fault; }
   double Forward() const { return forward_; }
@@ -391,17 +391,15 @@ class TapeSearchController {
   void Fail(const std::string& reason);
   RobotPose startPose_{0,0,0};
   HeadingMotionControl heading_;
-  StoppedPoseWindow stoppedPose_;
   State state_=State::Idle;
   double started_=0,activeTime_=0,travel_=0,forward_=0,left_=0,yaw_=0;
-  double centeredSince_=-1;
   double translationRamp_=0; // 0..1: shared floor to configured tape headroom
   double seekDirection_=-1; // body +left; initial search is robot-right
   bool tapeSeen_=false;
   std::string status_="Not started";
 };
 
-// Short robot-relative retreat: encoder distance + low PWM + shared heading PI.
+// Short robot-relative retreat: encoder distance + low PWM, no heading correction.
 // No lateral position controller, moving wall bias or endpoint chasing.
 class BackwardRetreatController {
  public:
@@ -420,7 +418,6 @@ class BackwardRetreatController {
  private:
   void Fail(const std::string& reason);
   RobotPose startPose_={0,0,0};
-  HeadingMotionControl heading_;
   StoppedPoseWindow stoppedPose_;
   State state_=State::Idle;
   double started_=0,rampTime_=0,travel_=0,forward_=0,yaw_=0;

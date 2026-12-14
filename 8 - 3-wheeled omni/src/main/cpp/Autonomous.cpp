@@ -62,17 +62,17 @@ std::string HeadingMotionControl::CheckFeedback(double previousRequest,double me
 
 void TapeSearchController::Start(const RobotPose& pose,double now,double initialLeftDirection) {
   startPose_=pose; started_=now; activeTime_=travel_=forward_=left_=yaw_=0;
-  centeredSince_=-1; translationRamp_=0; seekDirection_=initialLeftDirection>0?1:-1; tapeSeen_=false;
-  state_=State::Approaching; heading_.Reset(); stoppedPose_.Reset();
+  translationRamp_=0; seekDirection_=initialLeftDirection>0?1:-1; tapeSeen_=false;
+  state_=State::Approaching; heading_.Reset();
   status_=seekDirection_<0?"Tape: continuous robot-right seek":"Tape: continuous robot-left seek";
 }
 void TapeSearchController::Abort() {
   state_=State::Aborted; forward_=left_=yaw_=0;
-  heading_.Reset(); stoppedPose_.Reset(); centeredSince_=-1; translationRamp_=0;
+  heading_.Reset(); translationRamp_=0;
   status_="Tape task stopped";
 }
 void TapeSearchController::Fail(const std::string& reason) { Abort(); state_=State::Fault; status_=reason; }
-void TapeSearchController::Update(const MotionInput& m,const LineReading& line,bool valid,double stamp,bool stationary) {
+void TapeSearchController::Update(const MotionInput& m,const LineReading& line,bool valid,double stamp,bool) {
   const double oldLeft=left_,oldYaw=yaw_; forward_=left_=yaw_=0;
   if (m.stopRequested) { Abort(); return; }
   if (!Running()) return;
@@ -85,32 +85,20 @@ void TapeSearchController::Update(const MotionInput& m,const LineReading& line,b
       std::isfinite(stamp) && stamp>=started_ && stamp<=m.now &&
       m.now-stamp<=localization_config::SENSOR_STALE_S;
   if (!fresh) {
-    state_=State::Approaching; heading_.Reset(); stoppedPose_.Reset(); centeredSince_=-1; translationRamp_=0;
+    state_=State::Approaching; heading_.Reset(); translationRamp_=0;
     status_="Tape: neutral; waiting for fresh valid Cobra"; return;
   }
   const double dt=std::min(m.dt,localization_config::AUTO_MAX_CONTROL_STEP_S);
+  const bool onTape=Centered(line.volts,true);
+  if (onTape) {
+    // Hand off on the first fresh all-channel detection. The caller starts the
+    // backward controller in this same scheduler cycle without a stop command.
+    forward_=left_=yaw_=0; state_=State::Complete; heading_.Reset();
+    status_="Tape found; starting backward retreat immediately"; return;
+  }
   const auto issue=heading_.CheckFeedback(oldYaw,m.yawRateRadps,dt);
   if (!issue.empty()) { Fail(issue); return; }
-  const bool onTape=Centered(line.volts,true);
-  const bool headingOK=navigation_detail::HeadingWithinTolerance(m.pose.headingRad,startPose_.headingRad);
   const double error=robot_geometry::Wrap(startPose_.headingRad-m.pose.headingRad);
-
-  if (state_==State::Settling) {
-    // The last action is a fresh Cobra/heading check after all motion settles.
-    // Any loss resumes continuous correction; a previous detection cannot finish.
-    if (!onTape || !headingOK) {
-      state_=State::Approaching; stoppedPose_.Reset(); centeredSince_=-1;
-    } else {
-      if (!stoppedPose_.Update(m.pose,m.now,stationary)) {
-        centeredSince_=-1; status_="Tape: neutral while corrected pose settles"; return;
-      }
-      if (centeredSince_<0) centeredSince_=m.now;
-      if (stamp>=centeredSince_ && stamp-centeredSince_>=position_driver_config::CENTER_SETTLE_S) {
-        state_=State::Complete; status_="Tape confirmed after position and heading corrections - stopped";
-      } else status_="Tape: final fresh Cobra confirmation";
-      return;
-    }
-  }
   activeTime_+=m.dt;
   if (travel_>=position_driver_config::SCAN_MAX_TRAVEL_MM || activeTime_>=position_driver_config::SCAN_TIMEOUT_S) {
     Fail("Tape not found within scan distance/time - stopped"); return;
@@ -139,12 +127,7 @@ void TapeSearchController::Update(const MotionInput& m,const LineReading& line,b
     // Save the actually applicable yaw, so the next feedback check and ramp
     // cannot treat a clipped correction as a turn that was sent to the motors.
   } else translationRamp_=0;
-  if (onTape && headingOK) {
-    // Stop on the actual target pattern; do not run a residual ramp through it.
-    forward_=left_=yaw_=0; state_=State::Settling;
-    heading_.Reset(); stoppedPose_.Reset(); centeredSince_=-1;
-    status_="Tape: candidate aligned; starting final stopped confirmation";
-  } else status_=tapeSeen_?"Tape: continuous position/yaw recovery until all four channels confirm":
+  status_=tapeSeen_?"Tape: continuous position/yaw recovery until all four channels confirm":
       (seekDirection_<0?"Tape: continuous robot-right seek and heading correction":"Tape: continuous robot-left seek and heading correction");
 }
 
@@ -154,18 +137,18 @@ bool BackwardRetreatController::Start(const RobotPose& pose,double now) {
     Fail("Retreat: invalid starting pose/time"); return false;
   }
   startPose_=pose; started_=now; rampTime_=travel_=0; state_=State::Moving;
-  status_="Retreat: low PWM backward, heading held"; return true;
+  status_="Retreat: starting backward immediately; heading correction off"; return true;
 }
 void BackwardRetreatController::Abort() {
   forward_=yaw_=0; state_=State::Aborted;
-  heading_.Reset(); stoppedPose_.Reset();
+  stoppedPose_.Reset();
   status_="Retreat stopped";
 }
 void BackwardRetreatController::Fail(const std::string& reason) {
   Abort(); state_=State::Fault; status_=reason;
 }
 void BackwardRetreatController::Update(const MotionInput& m,bool stationary) {
-  const double oldForward=forward_,oldYaw=yaw_; forward_=yaw_=0;
+  const double oldForward=forward_; forward_=yaw_=0;
   if (m.stopRequested) { Abort(); return; }
   if (!Running()) return;
   if (!m.healthy || !robot_geometry::Finite(m.pose) || !std::isfinite(m.now) ||
@@ -182,26 +165,20 @@ void BackwardRetreatController::Update(const MotionInput& m,bool stationary) {
     return;
   }
   if (travel_>=position_driver_config::BACKWARD_AFTER_TAPE_MM) {
-    state_=State::Settling; heading_.Reset(); stoppedPose_.Reset();
+    state_=State::Settling; stoppedPose_.Reset();
     status_="Retreat distance reached; neutral while settling"; return;
   }
   if (m.now-started_>=position_driver_config::RETREAT_TIMEOUT_S) {
     Fail("Retreat: encoder travel timeout - stopped"); return;
   }
-  const double dt=std::min(m.dt,localization_config::AUTO_MAX_CONTROL_STEP_S);
-  const auto issue=heading_.CheckFeedback(oldYaw,m.yawRateRadps,dt);
-  if (!issue.empty()) { Fail(issue); return; }
   const double error=robot_geometry::Wrap(startPose_.headingRad-m.pose.headingRad);
-  const double requestedYaw=heading_.Request(error,oldYaw,m.yawRateRadps,dt,
-      heading_control_config::HEADING_TOLERANCE_RAD,navigation_config::HEADING_KP,
-      robot_geometry::Radians(position_driver_config::RETREAT_MAX_YAW_RATE_DPS),0,
-      navigation_config::HEADING_KI,robot_geometry::Radians(position_driver_config::RETREAT_YAW_ACCEL_DPS2));
+  const double requestedYaw=position_driver_config::RETREAT_HEADING_KP*error;
+  const double dt=std::min(m.dt,localization_config::AUTO_MAX_CONTROL_STEP_S);
   if (oldForward<0) rampTime_=std::min(position_driver_config::RETREAT_TRANSLATION_RAMP_S,rampTime_+dt);
   const double scale=1+position_driver_config::RETREAT_TRANSLATION_HEADROOM*
       rampTime_/position_driver_config::RETREAT_TRANSLATION_RAMP_S;
   const auto request=motor_output::BackwardTranslation(scale,requestedYaw);
   if (!request.valid) { Fail("Retreat: PWM floor and cap incompatible - stopped"); return; }
-  if (std::fabs(request.yawRadps-requestedYaw)>1e-9) heading_.ResetIntegral();
   forward_=request.forwardMMps; yaw_=request.yawRadps;
-  status_="Retreat: continuous backward PWM ramp + heading correction";
+  status_="Retreat: continuous backward PWM ramp; heading correction off";
 }

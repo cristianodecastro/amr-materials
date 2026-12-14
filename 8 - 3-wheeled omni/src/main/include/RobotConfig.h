@@ -79,31 +79,27 @@ static constexpr double SCAN_MAX_TRAVEL_MM=300,SCAN_TIMEOUT_S=20;
 // All four channels at/above this voltage trigger an immediate stop. Lowering
 // catches tape sooner; 4.5 V avoids requiring the former ~4.948 V near saturation.
 static constexpr double CENTER_DETECT_MIN_V=4.50;
-// The final fresh full-black pattern must persist while stopped/aligned (s).
-// Completion also requires all channels back at CENTER_DETECT_MIN_V or higher.
-static constexpr double CENTER_SETTLE_S=0.30;
-static_assert(CENTER_DETECT_MIN_V>0 && CENTER_DETECT_MIN_V<=5 &&
-    CENTER_SETTLE_S>0,"Tape voltage thresholds and verification time must be valid");
+static_assert(CENTER_DETECT_MIN_V>0 && CENTER_DETECT_MIN_V<=5,
+    "Tape detection threshold must be inside the sensor voltage range");
 static_assert(SCAN_TRANSLATION_HEADROOM>=0 && SCAN_TRANSLATION_HEADROOM<=1 &&
     SCAN_TRANSLATION_RAMP_S>0 && SCAN_BALANCE_DEADBAND>=0 && SCAN_BALANCE_DEADBAND<1 &&
     SCAN_MAX_YAW_RATE_DPS>0 && SCAN_YAW_ACCEL_DPS2>0 &&
     SCAN_MAX_TRAVEL_MM>0 && SCAN_TIMEOUT_S>0,
-    "Tape approach speed, travel/time bounds and verification interval must be positive");
-// Retreat relative to robot heading after final tape confirmation; Z stays unchanged.
+    "Tape approach headroom, ramp, travel/time bounds and yaw limits must be valid");
+// Retreat relative to robot heading immediately when all four channels detect tape; Z stays unchanged.
 static constexpr double BACKWARD_AFTER_TAPE_MM=150;
-// Retreat uses the tape's low-duty profile, without an XY position PI controller.
+// Retreat uses the tape's low-duty profile, without an XY PI controller or yaw correction.
 // Increase headroom for more speed; increase ramp time for gentler acceleration.
 static constexpr double RETREAT_TRANSLATION_HEADROOM=SCAN_TRANSLATION_HEADROOM;
 static constexpr double RETREAT_TRANSLATION_RAMP_S=SCAN_TRANSLATION_RAMP_S;
-// Same gentle yaw limits and shared heading gains as tape seeking.
-static constexpr double RETREAT_MAX_YAW_RATE_DPS=SCAN_MAX_YAW_RATE_DPS;
-static constexpr double RETREAT_YAW_ACCEL_DPS2=SCAN_YAW_ACCEL_DPS2;
+// Heading correction during retreat is disabled for now.
+static constexpr double RETREAT_HEADING_KP=0;
 // Abort only if encoder travel cannot finish within this interval.
 static constexpr double RETREAT_TIMEOUT_S=20;
 static_assert(BACKWARD_AFTER_TAPE_MM>0 && RETREAT_TRANSLATION_HEADROOM>=0 &&
     RETREAT_TRANSLATION_HEADROOM<=1 && RETREAT_TRANSLATION_RAMP_S>0 &&
-    RETREAT_MAX_YAW_RATE_DPS>0 && RETREAT_YAW_ACCEL_DPS2>0 && RETREAT_TIMEOUT_S>0,
-    "Retreat distance, ramp, yaw limits and timeout must be valid");
+    RETREAT_HEADING_KP==0 && RETREAT_TIMEOUT_S>0,
+    "Retreat distance/ramp/timeout must be valid and heading correction must remain disabled");
 }
 
 // ============================================================================
