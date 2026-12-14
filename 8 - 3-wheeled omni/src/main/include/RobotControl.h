@@ -41,6 +41,8 @@ class Hardware {
   // Tape controller bounds translation at the shared floor; yaw-only recovery
   // uses the normal mixer with that same floor through the final Titan output.
   void DriveTapeRobotRelative(double left,double yawRadps,double maxOutput,double dt);
+  // Backward-only; the translation-neutral wheel may use sub-floor yaw PWM.
+  void DriveRetreatRobotRelative(double forward,double yawRadps,double maxOutput,double dt);
   double GetWheelMeasuredMMps(int i) const { return wheelDrive_.MeasuredMMps(i); }
   bool HasDriveFault() const { return wheelDrive_.HasFault(); }
   std::string GetDriveStatus() const;
@@ -76,11 +78,14 @@ class Hardware {
   LineReading ReadLine();
 
  private:
+  enum class DriveOutputProfile { Normal, Tape, Retreat };
+  void WriteWheelPercent(int wheel,int percent);
   static bool TeleopMotorMotionAllowed();
   bool AutonomousMotorMotionAllowed() const;
   bool DriveMotorMotionAllowed() const;
   void DriveWithContext(double forward,double left,double yawRadps,
-                        double maxOutput,double dt,WheelDriveContext context,bool tapeTask=false);
+                        double maxOutput,double dt,WheelDriveContext context,
+                        DriveOutputProfile profile=DriveOutputProfile::Normal);
   bool autonomousDriveEnabled_=false;
   std::unique_ptr<studica::Cobra> cobra_;
   WheelDriveController wheelDrive_;
@@ -196,9 +201,10 @@ class RobotSubsystem : public frc2::SubsystemBase {
   Localization localization_{&hardware_};
   GoalNavigationRoutine navigation_;
   enum class PositionStage { Idle, WaitingLift, InitialReference, Next, Driving, AwaitingTask,
-    PreparingTape, AlignTapeHeading, Scan, FinalReference, VerifyTape, Retreat, Complete, Stopped };
+    PreparingTape, AlignTapeHeading, Scan, VerifyTape, Retreat, Complete, Stopped };
   PositionStage positionStage_=PositionStage::Idle;
   TapeSearchController tapeSearch_;
+  BackwardRetreatController backwardRetreat_;
   unsigned nextPosition_=0;
   int activePosition_=-1;
   double positionStageTime_=0;

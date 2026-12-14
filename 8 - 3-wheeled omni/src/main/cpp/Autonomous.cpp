@@ -147,3 +147,61 @@ void TapeSearchController::Update(const MotionInput& m,const LineReading& line,b
   } else status_=tapeSeen_?"Tape: continuous position/yaw recovery until all four channels confirm":
       (seekDirection_<0?"Tape: continuous robot-right seek and heading correction":"Tape: continuous robot-left seek and heading correction");
 }
+
+bool BackwardRetreatController::Start(const RobotPose& pose,double now) {
+  Abort();
+  if (!robot_geometry::Finite(pose) || !std::isfinite(now)) {
+    Fail("Retreat: invalid starting pose/time"); return false;
+  }
+  startPose_=pose; started_=now; rampTime_=travel_=0; state_=State::Moving;
+  status_="Retreat: low PWM backward, heading held"; return true;
+}
+void BackwardRetreatController::Abort() {
+  forward_=yaw_=0; state_=State::Aborted;
+  heading_.Reset(); stoppedPose_.Reset();
+  status_="Retreat stopped";
+}
+void BackwardRetreatController::Fail(const std::string& reason) {
+  Abort(); state_=State::Fault; status_=reason;
+}
+void BackwardRetreatController::Update(const MotionInput& m,bool stationary) {
+  const double oldForward=forward_,oldYaw=yaw_; forward_=yaw_=0;
+  if (m.stopRequested) { Abort(); return; }
+  if (!Running()) return;
+  if (!m.healthy || !robot_geometry::Finite(m.pose) || !std::isfinite(m.now) ||
+      !std::isfinite(m.dt) || !std::isfinite(m.yawRateRadps) || m.now<started_ ||
+      m.dt<=0 || m.dt>localization_config::AUTO_MAX_SAMPLE_GAP_S) {
+    Fail("Retreat: control/IMU unavailable - stopped"); return;
+  }
+  travel_=navigation_detail::BackwardProgressMM(startPose_,m.pose);
+  if (state_==State::Settling) {
+    // Completion is latched: coast/pose noise never restarts translation.
+    if (stoppedPose_.Update(m.pose,m.now,stationary)) {
+      state_=State::Complete; status_="Backward retreat settled - complete";
+    }
+    return;
+  }
+  if (travel_>=position_driver_config::BACKWARD_AFTER_TAPE_MM) {
+    state_=State::Settling; heading_.Reset(); stoppedPose_.Reset();
+    status_="Retreat distance reached; neutral while settling"; return;
+  }
+  if (m.now-started_>=position_driver_config::RETREAT_TIMEOUT_S) {
+    Fail("Retreat: encoder travel timeout - stopped"); return;
+  }
+  const double dt=std::min(m.dt,localization_config::AUTO_MAX_CONTROL_STEP_S);
+  const auto issue=heading_.CheckFeedback(oldYaw,m.yawRateRadps,dt);
+  if (!issue.empty()) { Fail(issue); return; }
+  const double error=robot_geometry::Wrap(startPose_.headingRad-m.pose.headingRad);
+  const double requestedYaw=heading_.Request(error,oldYaw,m.yawRateRadps,dt,
+      heading_control_config::HEADING_TOLERANCE_RAD,navigation_config::HEADING_KP,
+      robot_geometry::Radians(position_driver_config::RETREAT_MAX_YAW_RATE_DPS),0,
+      navigation_config::HEADING_KI,robot_geometry::Radians(position_driver_config::RETREAT_YAW_ACCEL_DPS2));
+  if (oldForward<0) rampTime_=std::min(position_driver_config::RETREAT_TRANSLATION_RAMP_S,rampTime_+dt);
+  const double scale=1+position_driver_config::RETREAT_TRANSLATION_HEADROOM*
+      rampTime_/position_driver_config::RETREAT_TRANSLATION_RAMP_S;
+  const auto request=motor_output::BackwardTranslation(scale,requestedYaw);
+  if (!request.valid) { Fail("Retreat: PWM floor and cap incompatible - stopped"); return; }
+  if (std::fabs(request.yawRadps-requestedYaw)>1e-9) heading_.ResetIntegral();
+  forward_=request.forwardMMps; yaw_=request.yawRadps;
+  status_="Retreat: continuous backward PWM ramp + heading correction";
+}

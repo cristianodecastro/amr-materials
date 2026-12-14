@@ -636,14 +636,17 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
   if (state_==State::AligningHeading) {
     // This is an explicit yaw-only movement BEFORE range capture, not a
     // correction made during/after the neutral localization transaction.
-    CorrectFromWalls(in,false); controlPose_=m.pose;
+    // Standalone heading alignment (used before tape) consumes gyro/odometry
+    // only. Regular goal alignment keeps its existing range collection.
+    if (!alignmentOnly_) CorrectFromWalls(in,false);
+    controlPose_=m.pose;
     xyIntegral_[0].Reset(); xyIntegral_[1].Reset(); worldVX_=worldVY_=0;
     yaw_=heading_.Request(robot_geometry::Wrap(goal_.headingRad-m.pose.headingRad),previousYaw,m.yawRateRadps,
         std::min(m.dt,localization_config::AUTO_MAX_CONTROL_STEP_S),heading_control_config::HEADING_TOLERANCE_RAD,
         navigation_config::HEADING_KP,alignmentOnly_?alignmentMaxYaw_:navigation_config::MAX_YAW_RATE_RADPS,
         navigation_config::MIN_YAW_RATE_RADPS,navigation_config::HEADING_KI,
         alignmentOnly_?alignmentYawAccel_:heading_control_config::HOLD_YAW_ACCEL_RADPS2);
-    LimitClearance(in);
+    if (!alignmentOnly_) LimitClearance(in);
     status_="Critical heading: correcting yaw only before the next task";
     if (std::fabs(yaw_)<=wheel_drive_config::COMMAND_STOP_RADPS) BeginHeadingCheck();
     return;

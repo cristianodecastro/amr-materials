@@ -566,40 +566,66 @@ inline constexpr double OutputDenominator(const double (&wheelSpeed)[3],
 }  // namespace drive_kinematics
 
 namespace motor_output {
-// Tape translation is bounded in duty space, before final integer-percent IO.
+// Tape/retreat translation is bounded in duty space, before integer-percent IO.
 // Fit yaw into the available wheel headroom instead of boosting the whole
 // translation vector to rescue one wheel below the shared running floor.
-struct TapeDriveRequest {
+struct SlowDriveRequest {
   bool valid=false;
-  double leftMMps=0,yawRadps=0;
+  double forwardMMps=0,leftMMps=0,yawRadps=0;
 };
-inline constexpr TapeDriveRequest TapeTranslation(double direction,double scale,double requestedYaw,
+inline constexpr SlowDriveRequest SlowTranslation(double forwardDirection,double leftDirection,
+    double scale,double requestedYaw,double headroom,
     double cap=localization_config::TELEOP_MAX_MOTOR_OUTPUT) {
-  if (!std::isfinite(direction) || !std::isfinite(scale) || !std::isfinite(requestedYaw) ||
-      !std::isfinite(cap) || cap<=0 || cap>1 || direction==0) return {};
+  if (!std::isfinite(forwardDirection) || !std::isfinite(leftDirection) ||
+      !std::isfinite(scale) || !std::isfinite(requestedYaw) || !std::isfinite(headroom) || headroom<0 ||
+      !std::isfinite(cap) || cap<=0 || cap>1 ||
+      (forwardDirection==0 && leftDirection==0)) return {};
   const double floor=wheel_drive_config::MIN_RUNNING_OUTPUT;
-  double smallest=1;
+  double smallest=1e9;
   for (int i=0;i<3;++i) {
-    const double coefficient=std::fabs(drive_kinematics::WheelSpeedMMps(i,0,1,0));
-    // This mixer requires all three wheels to participate in lateral motion.
-    if (coefficient<1e-6) return {};
-    smallest=std::min(smallest,coefficient);
+    const double coefficient=std::fabs(drive_kinematics::WheelSpeedMMps(i,forwardDirection,leftDirection,0));
+    if (coefficient>=1e-6) smallest=std::min(smallest,coefficient);
   }
-  scale=std::max(1.0,std::min(1+position_driver_config::SCAN_TRANSLATION_HEADROOM,scale));
-  const double left=(direction<0?-1:1)*floor/smallest*scale*localization_config::MAX_WHEEL_SPEED_MMPS;
+  if (smallest==1e9) return {};
+  scale=std::max(1.0,std::min(1+headroom,scale));
+  const double speed=floor/smallest*scale*localization_config::MAX_WHEEL_SPEED_MMPS;
+  const double forward=forwardDirection*speed,left=leftDirection*speed;
   double low=-1e6,high=1e6;
   for (int i=0;i<3;++i) {
-    const double base=drive_kinematics::WheelSpeedMMps(i,0,left,0)/localization_config::MAX_WHEEL_SPEED_MMPS;
+    const double base=drive_kinematics::WheelSpeedMMps(i,forward,left,0)/localization_config::MAX_WHEEL_SPEED_MMPS;
     const double yawSlope=localization_config::WHEEL_CENTER_RADIUS_MM[i]/localization_config::MAX_WHEEL_SPEED_MMPS;
     if (!std::isfinite(yawSlope) || yawSlope<=0 || std::fabs(base)>cap+1e-9) return {};
-    const double minimum=base>0?floor:-cap,maximum=base>0?cap:-floor;
+    // A wheel neutral in translation carries yaw only. Retreat explicitly
+    // permits this correction below the floor; translating wheels retain it.
+    const bool neutral=std::fabs(base)<1e-6;
+    const double minimum=neutral?-cap:(base>0?floor:-cap);
+    const double maximum=neutral?cap:(base>0?cap:-floor);
     low=std::max(low,(minimum-base)/yawSlope);
     high=std::min(high,(maximum-base)/yawSlope);
   }
   if (low>high+1e-9) return {};
   // Tiny trigonometric roundoff at the exact floor is neutral yaw, not reversal.
   low=std::min(0.0,low); high=std::max(0.0,high);
-  return {true,left,std::max(low,std::min(high,requestedYaw))};
+  return {true,forward,left,std::max(low,std::min(high,requestedYaw))};
+}
+inline constexpr SlowDriveRequest TapeTranslation(double direction,double scale,double requestedYaw,
+    double cap=localization_config::TELEOP_MAX_MOTOR_OUTPUT) {
+  if (!std::isfinite(direction)) return {};
+  return SlowTranslation(0,direction<0?-1:(direction>0?1:0),scale,requestedYaw,
+      position_driver_config::SCAN_TRANSLATION_HEADROOM,cap);
+}
+inline constexpr SlowDriveRequest BackwardTranslation(double scale,double requestedYaw,
+    double cap=localization_config::TELEOP_MAX_MOTOR_OUTPUT) {
+  return SlowTranslation(-1,0,scale,requestedYaw,position_driver_config::RETREAT_TRANSLATION_HEADROOM,cap);
+}
+inline constexpr int RetreatTitanPercent(int wheel,double forward,double output,double cap) {
+  if (wheel<0 || wheel>=localization_config::WHEEL_COUNT || !std::isfinite(forward)) return 0;
+  // Exception is scoped to backward retreat and its translation-neutral wheel.
+  // Preserve wiring polarity, cap and Titan's normal whole-percent rounding.
+  if (forward<-wheel_drive_config::COMMAND_STOP_MMPS &&
+      std::fabs(drive_kinematics::WheelSpeedMMps(wheel,forward,0,0))<1e-6)
+    return TitanPercent(output*localization_config::WHEEL_MOTOR_SIGN[wheel],cap);
+  return WheelTitanPercent(wheel,output,cap);
 }
 }  // namespace motor_output
 

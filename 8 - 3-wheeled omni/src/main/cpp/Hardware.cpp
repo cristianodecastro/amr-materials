@@ -113,11 +113,13 @@ double Hardware::GetWheelEncoderRaw(int wheel) {
 }
 
 void Hardware::SetWheelPwm(int wheel, double output,double maxOutput,double runningFloor) {
-  if (wheel < 0 || wheel >= localization_config::WHEEL_COUNT) return;
-  if (!std::isfinite(output)) output = 0.0;
-  if (!DriveMotorMotionAllowed()) output=0;
   const int percent=motor_output::WheelTitanPercent(wheel,output,
       std::min(maxOutput,localization_config::TELEOP_MAX_MOTOR_OUTPUT),runningFloor);
+  WriteWheelPercent(wheel,percent);
+}
+void Hardware::WriteWheelPercent(int wheel,int percent) {
+  if (wheel < 0 || wheel >= localization_config::WHEEL_COUNT) return;
+  if (!DriveMotorMotionAllowed()) percent=0;
   const double limited=motor_output::TitanSetArgument(percent);
   wheelCommands_[wheel] = percent/100.0;
   switch (wheel) {
@@ -151,11 +153,16 @@ void Hardware::DriveAutonomousRobotRelative(double forward,double left,double ya
 }
 
 void Hardware::DriveTapeRobotRelative(double left,double yawRadps,double maxOutput,double dt) {
-  DriveWithContext(0,left,yawRadps,maxOutput,dt,WheelDriveContext::Autonomous,true);
+  DriveWithContext(0,left,yawRadps,maxOutput,dt,WheelDriveContext::Autonomous,DriveOutputProfile::Tape);
+}
+
+void Hardware::DriveRetreatRobotRelative(double forward,double yawRadps,double maxOutput,double dt) {
+  if (forward>0) { StopDrive(); return; }
+  DriveWithContext(forward,0,yawRadps,maxOutput,dt,WheelDriveContext::Autonomous,DriveOutputProfile::Retreat);
 }
 
 void Hardware::DriveWithContext(double forward,double left,double yawRadps,
-                               double maxOutput,double dt,WheelDriveContext context,bool tapeTask) {
+                               double maxOutput,double dt,WheelDriveContext context,DriveOutputProfile profile) {
   const bool teleop=context==WheelDriveContext::Teleop;
   if (!(teleop?TeleopMotorMotionAllowed():AutonomousMotorMotionAllowed())) {
     StopDrive(); return;
@@ -177,12 +184,18 @@ void Hardware::DriveWithContext(double forward,double left,double yawRadps,
   else controller.UpdateAutonomous(desired,counts,dt,maxOutput);
   double output[3]; for (int i=0;i<3;++i) output[i]=controller.Output(i);
   const double runningFloor=wheel_drive_config::MIN_RUNNING_OUTPUT;
-  const bool tapeTranslation=tapeTask && std::fabs(left)>=wheel_drive_config::COMMAND_STOP_MMPS;
-  // TapeTranslation has already fitted yaw around a bounded lateral command.
-  // Common floor boosting here would defeat its narrow translation ramp.
+  const bool boundedTranslation=profile!=DriveOutputProfile::Normal &&
+      (std::fabs(forward)>=wheel_drive_config::COMMAND_STOP_MMPS || std::fabs(left)>=wheel_drive_config::COMMAND_STOP_MMPS);
+  // SlowTranslation already fits yaw around a bounded translation command.
+  // Common floor boosting here would defeat the narrow translation ramp.
   // Encoder monitoring, final polarity, global floor, cap and mode gates still apply.
-  if (!teleop && !tapeTranslation) motor_output::PrepareAutonomousVector(output,maxOutput,runningFloor);
-  for (int i=0;i<3;++i) SetWheelPwm(i,output[i],maxOutput,runningFloor);
+  if (!teleop && !boundedTranslation) motor_output::PrepareAutonomousVector(output,maxOutput,runningFloor);
+  for (int i=0;i<3;++i) {
+    if (profile==DriveOutputProfile::Retreat)
+      WriteWheelPercent(i,motor_output::RetreatTitanPercent(i,forward,output[i],
+          std::min(maxOutput,localization_config::TELEOP_MAX_MOTOR_OUTPUT)));
+    else SetWheelPwm(i,output[i],maxOutput,runningFloor);
+  }
 }
 
 std::string Hardware::GetDriveStatus() const {

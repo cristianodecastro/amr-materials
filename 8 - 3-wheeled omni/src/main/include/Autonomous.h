@@ -67,6 +67,11 @@ constexpr RobotPose BackwardGoal(const RobotPose& pose,double distanceMM) {
   return {pose.x_MM+distanceMM*std::sin(pose.headingRad),
       pose.y_MM-distanceMM*std::cos(pose.headingRad),pose.headingRad};
 }
+constexpr double BackwardProgressMM(const RobotPose& start,const RobotPose& pose) {
+  // Signed distance on the starting backward axis; side slip cannot finish it.
+  return (pose.x_MM-start.x_MM)*std::sin(start.headingRad)-
+      (pose.y_MM-start.y_MM)*std::cos(start.headingRad);
+}
 // Support of the asymmetric rectangular footprint along a world-space normal.
 constexpr double BodySupport(double forwardNormal,double leftNormal) {
   return (forwardNormal>=0?robot_bounds_config::FRONT_MM*forwardNormal:-robot_bounds_config::REAR_MM*forwardNormal)+
@@ -394,4 +399,30 @@ class TapeSearchController {
   double seekDirection_=-1; // body +left; initial search is robot-right
   bool tapeSeen_=false;
   std::string status_="Not started";
+};
+
+// Short robot-relative retreat: encoder distance + low PWM + shared heading PI.
+// No lateral position controller, moving wall bias or endpoint chasing.
+class BackwardRetreatController {
+ public:
+  enum class State { Idle, Moving, Settling, Complete, Aborted, Fault };
+  bool Start(const RobotPose& pose,double now);
+  void Update(const MotionInput& motion,bool stationary);
+  void Abort();
+  bool Running() const { return state_==State::Moving || state_==State::Settling; }
+  bool Complete() const { return state_==State::Complete; }
+  bool Fault() const { return state_==State::Fault; }
+  double Forward() const { return forward_; }
+  double Left() const { return 0; }
+  double Yaw() const { return yaw_; }
+  double TravelMM() const { return travel_; }
+  const std::string& Status() const { return status_; }
+ private:
+  void Fail(const std::string& reason);
+  RobotPose startPose_={0,0,0};
+  HeadingMotionControl heading_;
+  StoppedPoseWindow stoppedPose_;
+  State state_=State::Idle;
+  double started_=0,rampTime_=0,travel_=0,forward_=0,yaw_=0;
+  std::string status_="Retreat not started";
 };

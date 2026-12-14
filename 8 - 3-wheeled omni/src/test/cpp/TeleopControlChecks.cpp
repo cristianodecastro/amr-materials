@@ -570,6 +570,62 @@ constexpr bool TapeDutyRampKeepsTranslationBounded() {
 }
 static_assert(TapeDutyRampKeepsTranslationBounded(),"Tape uses the shared 12% floor through final Titan IO; yaw cannot boost translation");
 
+constexpr bool BackwardDutyRampHasNoLateralRequest() {
+  const double floor=wheel_drive_config::MIN_RUNNING_OUTPUT,cap=localization_config::TELEOP_MAX_MOTOR_OUTPUT;
+  for (double scale:{1.0,1.05,1.10}) for (double yaw:{-1.0,-0.01,0.0,0.01,1.0}) {
+    const auto command=motor_output::BackwardTranslation(scale,yaw);
+    const auto straight=motor_output::BackwardTranslation(scale,0);
+    if (!command.valid || command.forwardMMps>=0 || command.leftMMps!=0 ||
+        !Near(command.forwardMMps,straight.forwardMMps) ||
+        command.yawRadps*yaw<0 || Abs(command.yawRadps)>Abs(yaw)+1e-9) return false;
+    double leftProjection=0;
+    for (int i=0;i<3;++i) {
+      const double base=drive_kinematics::WheelSpeedMMps(i,command.forwardMMps,0,0)/localization_config::MAX_WHEEL_SPEED_MMPS;
+      const double mixed=drive_kinematics::WheelSpeedMMps(i,command.forwardMMps,0,command.yawRadps)/localization_config::MAX_WHEEL_SPEED_MMPS;
+      leftProjection+=drive_kinematics::WheelSpeedMMps(i,0,1,0)*mixed;
+      const int actual=motor_output::RetreatTitanPercent(i,command.forwardMMps,mixed,cap);
+      if (Abs(mixed)>cap+1e-9 || std::abs(actual)>cap*100+1e-9) return false;
+      if (i==1) {
+        if (Abs(base)>1e-9 || actual!=motor_output::TitanPercent(mixed*localization_config::WHEEL_MOTOR_SIGN[i],cap) ||
+            std::abs(actual)>=floor*100) return false;
+      } else {
+        if (Abs(base)<floor-1e-9 ||
+            Abs(base)>floor*(1+position_driver_config::RETREAT_TRANSLATION_HEADROOM)+1e-9 ||
+            Abs(mixed)<floor-1e-9 || std::abs(actual)<floor*100-1e-9) return false;
+      }
+    }
+    if (Abs(leftProjection)>1e-9) return false;
+  }
+  // The correction exception is unavailable to normal drive, forward travel,
+  // stationary yaw-only motion, or either wheel providing backward translation.
+  for (int i=0;i<3;++i) {
+    if (std::abs(motor_output::WheelTitanPercent(i,0.01,cap))!=12 ||
+        std::abs(motor_output::RetreatTitanPercent(i,100,0.01,cap))!=12 ||
+        std::abs(motor_output::RetreatTitanPercent(i,0,0.01,cap))!=12 ||
+        motor_output::RetreatTitanPercent(i,-100,0,cap)!=0) return false;
+    if (i!=1 && std::abs(motor_output::RetreatTitanPercent(i,-100,0.01,cap))!=12) return false;
+  }
+  return motor_output::RetreatTitanPercent(1,-100,0.01,cap)==-1 &&
+      !motor_output::BackwardTranslation(1,std::numeric_limits<double>::quiet_NaN()).valid;
+}
+static_assert(BackwardDutyRampHasNoLateralRequest(),"Retreat preserves backward speed and zero lateral request; only the yaw-only rear wheel bypasses the global floor");
+
+constexpr bool BackwardProgressExcludesSidewaysAndForwardTravel() {
+  for (double angle:{0.0,robot_geometry::PI/2,-robot_geometry::PI/2,robot_geometry::PI,0.4}) {
+    const RobotPose start={1000,1000,angle};
+    const auto backward=navigation_detail::BackwardGoal(start,150);
+    const auto forward=navigation_detail::BackwardGoal(start,-40);
+    const RobotPose side={start.x_MM-200*std::cos(angle),start.y_MM-200*std::sin(angle),angle};
+    const RobotPose slipped={backward.x_MM+side.x_MM-start.x_MM,backward.y_MM+side.y_MM-start.y_MM,angle};
+    if (!Near(navigation_detail::BackwardProgressMM(start,backward),150) ||
+        !Near(navigation_detail::BackwardProgressMM(start,forward),-40) ||
+        !Near(navigation_detail::BackwardProgressMM(start,side),0) ||
+        !Near(navigation_detail::BackwardProgressMM(start,slipped),150)) return false;
+  }
+  return true;
+}
+static_assert(BackwardProgressExcludesSidewaysAndForwardTravel(),"Only signed encoder-odometry travel on the starting backward axis contributes to the 150 mm retreat");
+
 constexpr bool TapeCenterAndRetreatGeometry() {
   const double white[4]={cobra_config::COBRA_FLOOR_V[0],cobra_config::COBRA_FLOOR_V[1],
       cobra_config::COBRA_FLOOR_V[2],cobra_config::COBRA_FLOOR_V[3]};

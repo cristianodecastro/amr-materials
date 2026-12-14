@@ -91,6 +91,19 @@ static_assert(SCAN_TRANSLATION_HEADROOM>=0 && SCAN_TRANSLATION_HEADROOM<=1 &&
     "Tape approach speed, travel/time bounds and verification interval must be positive");
 // Retreat relative to robot heading after final tape confirmation; Z stays unchanged.
 static constexpr double BACKWARD_AFTER_TAPE_MM=150;
+// Retreat uses the tape's low-duty profile, without an XY position PI controller.
+// Increase headroom for more speed; increase ramp time for gentler acceleration.
+static constexpr double RETREAT_TRANSLATION_HEADROOM=SCAN_TRANSLATION_HEADROOM;
+static constexpr double RETREAT_TRANSLATION_RAMP_S=SCAN_TRANSLATION_RAMP_S;
+// Same gentle yaw limits and shared heading gains as tape seeking.
+static constexpr double RETREAT_MAX_YAW_RATE_DPS=SCAN_MAX_YAW_RATE_DPS;
+static constexpr double RETREAT_YAW_ACCEL_DPS2=SCAN_YAW_ACCEL_DPS2;
+// Abort only if encoder travel cannot finish within this interval.
+static constexpr double RETREAT_TIMEOUT_S=20;
+static_assert(BACKWARD_AFTER_TAPE_MM>0 && RETREAT_TRANSLATION_HEADROOM>=0 &&
+    RETREAT_TRANSLATION_HEADROOM<=1 && RETREAT_TRANSLATION_RAMP_S>0 &&
+    RETREAT_MAX_YAW_RATE_DPS>0 && RETREAT_YAW_ACCEL_DPS2>0 && RETREAT_TIMEOUT_S>0,
+    "Retreat distance, ramp, yaw limits and timeout must be valid");
 }
 
 // ============================================================================

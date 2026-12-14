@@ -1016,6 +1016,67 @@ void CriticalHeadingRequiresActualSettledTolerance() {
   }
   REQUIRE_ARENA(nav.GetState()==GoalNavigationRoutine::State::Complete);
 }
+void TapePreparationHeadingIgnoresSonarAndIr() {
+  GoalNavigationRoutine withRanges;
+  auto ranges=MvpReference(withRanges);
+  const double target=-robot_geometry::PI/2;
+  ranges.motion.pose={500,900,target+robot_geometry::Radians(4)};
+  REQUIRE_ARENA(withRanges.StartHeadingAlignment(target,ranges,
+      robot_geometry::Radians(position_driver_config::SCAN_MAX_YAW_RATE_DPS),
+      robot_geometry::Radians(position_driver_config::SCAN_YAW_ACCEL_DPS2)));
+  auto withoutRanges=withRanges;
+  const auto wallStatus=withRanges.WallSupportStatus();
+  // Identical encoder/gyro packets; only sonar/IR validity and ranges differ.
+  // There is no robot dynamics model or physical motion simulation here.
+  for (int packet=0;packet<40;++packet) {
+    ranges.motion.now+=ranges.motion.dt;
+    for (int i=0;i<4;++i) {
+      ranges.valid[i]=true; ranges.stamp[i]=ranges.motion.now;
+      ranges.rangeMM[i]=(packet%2)?20:localization_config::SONAR_MAX_RANGE_MM;
+    }
+    auto absent=ranges; for (auto& valid:absent.valid) valid=false;
+    withRanges.Update(ranges); withoutRanges.Update(absent);
+    REQUIRE_ARENA(withRanges.GetState()==withoutRanges.GetState() &&
+        Near(withRanges.Yaw(),withoutRanges.Yaw()) && withRanges.Forward()==0 && withRanges.Left()==0);
+    REQUIRE_ARENA(withRanges.WallSupportStatus()==wallStatus &&
+        !withRanges.NeedsPositionCorrection() && !withRanges.NeedsPoseReset() &&
+        withRanges.HeadingCorrectionRad()==0 && Near(withRanges.ControlPose().headingRad,ranges.motion.pose.headingRad));
+    if (packet==20) ranges.motion.pose.headingRad=target;
+  }
+  REQUIRE_ARENA(withRanges.GetState()==GoalNavigationRoutine::State::Complete);
+}
+void BackwardRetreatUsesEncoderProjectionAndLatchesStop() {
+  BackwardRetreatController retreat;
+  MotionInput motion={{500,1760,-robot_geometry::PI/2},1,0.02,true,false,false,0};
+  REQUIRE_ARENA(retreat.Start(motion.pose,motion.now));
+  motion.now+=motion.dt; retreat.Update(motion,false);
+  const auto minimum=motor_output::BackwardTranslation(1,0);
+  REQUIRE_ARENA(retreat.Running() && Near(retreat.Forward(),minimum.forwardMMps) && retreat.Left()==0 && retreat.Yaw()==0);
+  // Fixed odometry packets: large lateral displacement does not finish retreat.
+  motion.pose.y_MM+=200;
+  motion.now+=motion.dt; retreat.Update(motion,false);
+  REQUIRE_ARENA(retreat.Running() && !retreat.Complete() && std::fabs(retreat.TravelMM())<1e-7 && retreat.Left()==0);
+  motion.pose.x_MM-=100;
+  motion.pose.headingRad+=robot_geometry::Radians(2);
+  motion.now+=motion.dt; retreat.Update(motion,false);
+  REQUIRE_ARENA(retreat.Forward()<0 && retreat.Left()==0 && retreat.Yaw()<=0 && Near(retreat.TravelMM(),100));
+  motion.pose.x_MM-=51;
+  motion.now+=motion.dt; retreat.Update(motion,false);
+  REQUIRE_ARENA(retreat.Running() && retreat.Forward()==0 && retreat.Left()==0 && retreat.Yaw()==0);
+  // Coasting/noise back below 150 mm cannot trigger a corrective forward move.
+  motion.pose.x_MM+=5;
+  for (int packet=0;packet<20 && retreat.Running();++packet) {
+    motion.now+=motion.dt; retreat.Update(motion,true);
+    REQUIRE_ARENA(retreat.Forward()==0 && retreat.Left()==0 && retreat.Yaw()==0);
+  }
+  REQUIRE_ARENA(retreat.Complete() && !retreat.Fault());
+  retreat.Start(motion.pose,motion.now);
+  motion.healthy=false; motion.now+=motion.dt; retreat.Update(motion,false);
+  REQUIRE_ARENA(retreat.Fault() && retreat.Forward()==0 && retreat.Yaw()==0);
+  motion.healthy=true; retreat.Start(motion.pose,motion.now);
+  motion.stopRequested=true; motion.now+=motion.dt; retreat.Update(motion,false);
+  REQUIRE_ARENA(!retreat.Running() && retreat.Forward()==0 && retreat.Yaw()==0);
+}
 void RunActiveChecks() {
   SharpAnalogConversionAndValidity(); YawRateUsesSensorSampleTime();
   FixedCobraReferencesNeedNoCalibration(); FixedCobraRejectsDisconnectedAndInvalidReadings();
@@ -1031,6 +1092,8 @@ void RunActiveChecks() {
   KnownPlacementRejectsOldPoseAndWrongWallReturns(); GoalStopUsesMeasuredPositionRatherThanPrediction();
   ObliqueStoppedReferenceIsNormalOnlyAndNeverRestarts();
   ContinuousTapeRechecksAfterEveryCorrection();
+  TapePreparationHeadingIgnoresSonarAndIr();
+  BackwardRetreatUsesEncoderProjectionAndLatchesStop();
   CriticalHeadingRequiresActualSettledTolerance();
 }
 }
