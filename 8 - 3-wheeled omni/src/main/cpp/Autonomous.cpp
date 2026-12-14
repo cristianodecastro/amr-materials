@@ -53,6 +53,52 @@ void RobotSubsystem::EnterStage(PositionStage stage, const std::string& status) 
   positionStatus_ = status;
 }
 
+// One open-loop calibration point per press. Never chain rotations or resume
+// a route. Use net counts over the steady interval, excluding acceleration.
+void RobotSubsystem::UpdateSpinSample(double now, double dt) {
+  using namespace wheel_drive_config;
+  constexpr unsigned steps = sizeof(SPIN_PERCENT) / sizeof(SPIN_PERCENT[0]);
+  const int percent = SPIN_PERCENT[spinIndex_ % steps];
+  const bool ccw = spinIndex_ < steps;
+  const std::string label = std::string(ccw ? "CCW " : "CW ") + std::to_string(percent) + "%";
+  const auto finish = [this](const std::string& message) {
+    hardware_.SetAutonomousDriveEnabled(false);
+    hardware_.StopDrive();
+    spinStarted_ = -1;
+    routineNotice_ = message;
+  };
+  if (!autonomousSession_ || !frc::DriverStation::GetInstance().IsDSAttached() ||
+      autoLiftStartupActive_ || liftCalibration_.Running() || !std::isfinite(now) ||
+      !(dt > 0 && dt <= MAX_SAMPLE_S) || percent < MIN_RUNNING_OUTPUT * 100 - 1e-9 ||
+      percent > localization_config::TELEOP_MAX_MOTOR_OUTPUT * 100)
+    return finish("Spin cancelled: check mode, lift, timing or PWM");
+
+  if (spinStarted_ < 0) {
+    if (driveStoppedSince_ < 0) return finish("Spin test requires a stationary robot");
+    spinStarted_ = now;
+    spinBaseline_ = -1;
+    routineNotice_ = "Measuring " + label;
+  }
+  if (spinBaseline_ < 0 && now - spinStarted_ >= SPIN_SETTLE_S) {
+    spinBaseline_ = now;
+    for (int i = 0; i < 3; ++i) spinCounts_[i] = hardware_.GetWheelEncoderRaw(i);
+  }
+  hardware_.SetAutonomousDriveEnabled(true);
+  hardware_.DriveSpinSample((ccw ? percent : -percent) / 100.0, dt);
+  if (hardware_.HasDriveFault()) return finish(hardware_.GetDriveStatus());
+  if (spinBaseline_ < 0 || now - spinBaseline_ < SPIN_MEASURE_S) return;
+
+  std::string result = label + " M0/1/2 mm/s";
+  for (int i = 0; i < 3; ++i) {
+    const double counts = hardware_.GetWheelEncoderRaw(i) - spinCounts_[i];
+    const double speed = counts * localization_config::WHEEL_ENCODER_SIGN[i] *
+                         localization_config::ENCODER_MM_PER_COUNT / (now - spinBaseline_);
+    result += " " + DisplayNumber(speed, 1);
+  }
+  spinIndex_ = (spinIndex_ + 1) % (2 * steps);
+  finish(result);
+}
+
 // One scheduler tick. Route setup can advance into driving immediately.
 // The tape controller can also hand off directly to retreat within a tick.
 void RobotSubsystem::UpdatePositionDriver(double now, double dt, bool start, bool nextTask) {
@@ -430,8 +476,13 @@ void RobotSubsystem::UpdateNavigation(double now, double dt, bool reference) {
                      navigation_.GetState() == GoalNavigationRoutine::State::AligningHeading;
   hardware_.SetAutonomousDriveEnabled(drive);
   if (drive) {
-    hardware_.DriveAutonomousRobotRelative(navigation_.Forward(), navigation_.Left(), navigation_.Yaw(),
-                                           localization_config::TELEOP_MAX_MOTOR_OUTPUT, dt);
+    // Pre-scan alignment shares navigation's heading logic, but belongs to
+    // the tape task and must keep its original unregulated yaw output.
+    if (positionStage_ == PositionStage::AlignTapeHeading)
+      hardware_.DriveTapeRobotRelative(0, navigation_.Yaw(), localization_config::TELEOP_MAX_MOTOR_OUTPUT, dt);
+    else
+      hardware_.DriveAutonomousRobotRelative(navigation_.Forward(), navigation_.Left(), navigation_.Yaw(),
+                                             localization_config::TELEOP_MAX_MOTOR_OUTPUT, dt);
     if (hardware_.HasDriveFault()) {
       navigation_.Fail(hardware_.GetDriveStatus());
       hardware_.SetAutonomousDriveEnabled(false);

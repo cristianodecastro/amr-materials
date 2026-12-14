@@ -165,8 +165,21 @@ static constexpr double VELOCITY_KD=0.001;
 static constexpr double VELOCITY_FILTER_S=0.08;
 }
 
-// DRIVE SPEED MONITORING: these encoders do not trim individual wheel PWM.
+// Wheel feedback applies only to normal autonomous navigation.
 namespace wheel_drive_config {
+static constexpr bool VELOCITY_FEEDBACK=true;
+// Duty per mm/s of wheel error. 30 mm/s adds about one PWM percentage point.
+static constexpr double VELOCITY_KP=0.00035;
+// Duty per accumulated mm. Leave off until steady-state errors are measured.
+static constexpr double VELOCITY_KI=0.0;
+// Limit PI authority in either direction, even under a persistent speed error.
+static constexpr double MAX_FEEDBACK=0.05;
+// M0, M1, M2 friction duty. Replace zeros after measuring the spin test.
+static constexpr double KS[3]={0,0,0};
+// Duty per mm/s. Zero selects the existing nominal no-load model for that wheel.
+static constexpr double KV[3]={0,0,0};
+static_assert(VELOCITY_KP>=0 && VELOCITY_KI>=0 && MAX_FEEDBACK>=0 && MAX_FEEDBACK<=1,
+              "Invalid wheel velocity gains");
 // Wheel-speed filter time (s); higher steadies the display but adds monitoring lag.
 static constexpr double SPEED_FILTER_S=0.060;
 }
@@ -342,6 +355,10 @@ static constexpr double SPEED_WINDOW_S=0.060,MAX_SAMPLE_S=0.10;
 static constexpr double ZERO_SPEED_MMPS=0.5;
 static constexpr double STALL_REQUEST_MMPS=20,STALL_MEASURED_MMPS=3,STALL_OUTPUT=0.12,STALL_TIMEOUT_S=1;
 static constexpr double DIRECTION_GRACE_S=0.30,WRONG_DIRECTION_TIMEOUT_S=0.25;
+
+// One press per measurement, first CCW then CW. No feedback during this test.
+static constexpr int SPIN_PERCENT[]={12,15,20,25,30,35,40};
+static constexpr double SPIN_SETTLE_S=0.6,SPIN_MEASURE_S=0.8;
 }
 
 namespace yaw_stability_config {

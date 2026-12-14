@@ -44,6 +44,8 @@ void RobotSubsystem::InitializeDashboard() {
   InitializeManipulatorDashboard();
 }
 void RobotSubsystem::StopAll() {
+  spinStarted_=-1;
+  spinButton_.SetBoolean(false);
   if (PositionDriverRunning()) StopPositionDriver("Position sequence cancelled by mode/Disable");
   StopAutonomousLift();
   hardware_.StopServos(); servoTeleop_.Disarm();
@@ -97,11 +99,15 @@ void RobotSubsystem::Periodic() {
     return value;
   };
   const bool nextTask=pressed(nextTask_),run=pressed(goToGoal_),stopNav=pressed(stopNavigation_);
+  const bool spin=pressed(spinButton_);
   if (enabled && frc::RobotState::IsAutonomous() && !frc::RobotState::IsTest()) {
     if (stopNav) {
+      spinStarted_=-1;
       StopPositionDriver("Position sequence stopped");
       if (navigation_.IsRunning()) navigation_.Abort();
       if (autoLiftStartupActive_ || liftCalibration_.Running()) StopAutonomousLift();
+    } else if (spinStarted_>=0 || (spin && !PositionDriverRunning() && !run && !nextTask)) {
+      UpdateSpinSample(now,dt);
     } else if (run || nextTask || PositionDriverRunning()) {
       UpdatePositionDriver(now,dt,run,nextTask);
     } else {
@@ -407,7 +413,10 @@ void RobotSubsystem::InitializeNavigationDashboard() {
       return positionStatus_;
     if (frc::RobotState::IsOperatorControl()) return std::string(teleopDrive_.GetStatus());
     return navigation_.HasReference()?navigation_.Status():navigation_.InitializationStatus();
-  }).WithPosition(0,3).WithSize(5,1);
+  }).WithPosition(0,3).WithSize(4,1);
+  spinButton_=tab.Add("Spin test",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
+      .WithPosition(4,3).WithSize(1,1).GetEntry();
+  spinButton_.SetBoolean(false);
   nextTask_=tab.Add("Next task",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
       .WithPosition(5,3).WithSize(1,1).GetEntry();
   goToGoal_=tab.Add("Run",false).WithWidget(frc::BuiltInWidgets::kToggleButton)

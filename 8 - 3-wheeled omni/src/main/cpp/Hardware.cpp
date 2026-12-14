@@ -134,6 +134,7 @@ double Hardware::GetWheelCommand(int wheel) const {
 
 void Hardware::StopDrive() {
   wheelDrive_.Reset();
+  for (auto& wheel:wheelVelocity_) wheel.Reset();
 
   for (int wheel = 0; wheel < localization_config::WHEEL_COUNT; ++wheel)
     SetWheelPwm(wheel, 0.0);
@@ -156,6 +157,15 @@ void Hardware::DriveTapeRobotRelative(double left,double yawRadps,double maxOutp
 void Hardware::DriveRetreatRobotRelative(double forward,double maxOutput,double dt) {
   if (forward>0) { StopDrive(); return; }
   DriveWithContext(forward,0,0,maxOutput,dt,WheelDriveContext::Autonomous,DriveOutputProfile::SlowTranslation);
+}
+
+void Hardware::DriveSpinSample(double duty,double dt) {
+  // Equal tangential speeds request pure yaw. Keep the same mode and
+  // encoder fault checks as a route without letting feedback bias the test.
+  const double yaw=duty*localization_config::MAX_WHEEL_SPEED_MMPS/
+      localization_config::WHEEL_CENTER_RADIUS_MM[0];
+  DriveWithContext(0,0,yaw,std::fabs(duty),dt,WheelDriveContext::Autonomous,
+                   DriveOutputProfile::SpinSample);
 }
 
 void Hardware::DriveWithContext(double forward,double left,double yawRadps,
@@ -181,13 +191,22 @@ void Hardware::DriveWithContext(double forward,double left,double yawRadps,
   else controller.UpdateAutonomous(desired,counts,dt,maxOutput);
   double output[3]; for (int i=0;i<3;++i) output[i]=controller.Output(i);
   const double runningFloor=wheel_drive_config::MIN_RUNNING_OUTPUT;
-  const bool boundedTranslation=profile!=DriveOutputProfile::Normal &&
+  const bool boundedTranslation=profile==DriveOutputProfile::SlowTranslation &&
       (std::fabs(forward)>=wheel_drive_config::COMMAND_STOP_MMPS || std::fabs(left)>=wheel_drive_config::COMMAND_STOP_MMPS);
   // SlowTranslation already fits yaw around a bounded translation command.
   // Common floor boosting here would defeat the narrow translation ramp.
   // Encoder monitoring, final polarity, global floor, cap and mode gates still apply.
-  if (!teleop && !boundedTranslation) motor_output::PrepareAutonomousVector(output,maxOutput,runningFloor);
-  for (int i=0;i<3;++i) SetWheelPwm(i,output[i],maxOutput,runningFloor);
+  if (!teleop && !boundedTranslation && profile!=DriveOutputProfile::SpinSample)
+    motor_output::PrepareAutonomousVector(output,maxOutput,runningFloor);
+  const bool regulate=wheel_drive_config::VELOCITY_FEEDBACK && !teleop &&
+      profile==DriveOutputProfile::Normal && !controller.HasFault();
+  for (int i=0;i<3;++i) {
+    if (regulate)
+      output[i]=wheelVelocity_[i].Regulate(i,output[i],counts[i],dt,maxOutput);
+    else
+      wheelVelocity_[i].Reset();
+    SetWheelPwm(i,output[i],maxOutput,runningFloor);
+  }
 }
 
 std::string Hardware::GetDriveStatus() const {

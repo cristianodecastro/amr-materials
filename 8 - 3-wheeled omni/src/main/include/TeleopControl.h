@@ -743,6 +743,59 @@ class TeleopDriveController {
 };
 
 enum class WheelDriveContext { Autonomous, Teleop };
+
+// One instance per wheel. Compare the encoder displacement over the last two
+// intervals with the requests actually active during those same intervals.
+// At 50 Hz this is a rolling 40 ms estimate, refreshed every control frame.
+class WheelVelocityControl {
+ public:
+  void Reset() { *this=WheelVelocityControl{}; }
+
+  double Regulate(int wheel,double request,double counts,double dt,double cap) {
+    using namespace wheel_drive_config;
+    using namespace localization_config;
+    if (request==0 || cap<MIN_RUNNING_OUTPUT) {
+      Reset();
+      return 0;
+    }
+    const int sign=request>0?1:-1;
+    // The mixer has already scaled the vector and suppressed neutral wheels.
+    // Do not integrate an error against speeds below the electrical floor.
+    const double duty=std::min(cap,std::max(MIN_RUNNING_OUTPUT,std::fabs(request)));
+    const double target=duty*MAX_WHEEL_SPEED_MMPS;
+    const double base=std::min(cap,std::max(MIN_RUNNING_OUTPUT,
+        KS[wheel]+(KV[wheel]>0?KV[wheel]*target:duty)));
+    if (sign!=direction_ || !(dt>0 && dt<=MAX_SAMPLE_S)) Reset();
+
+    double correction=0;
+    if (direction_!=0) {
+      const double travel=(counts-lastCounts_)*WHEEL_ENCODER_SIGN[wheel]*ENCODER_MM_PER_COUNT*sign;
+      const double errorMM=lastTarget_*dt-travel;
+      if (previousDt_>0) {
+        const double error=(previousErrorMM_+errorMM)/(previousDt_+dt);
+        const double low=std::max(-MAX_FEEDBACK,MIN_RUNNING_OUTPUT-base);
+        const double high=std::min(MAX_FEEDBACK,cap-base);
+        const double p=VELOCITY_KP*error;
+        // Integrate only one tick of the overlapping window. Freeze the
+        // integral when the correction would push further into saturation.
+        const double candidate=integral_+VELOCITY_KI*error*dt;
+        if ((error>0 && p+candidate<=high) || (error<0 && p+candidate>=low))
+          integral_=candidate;
+        correction=std::max(low,std::min(high,p+integral_));
+      }
+      previousErrorMM_=errorMM;
+      previousDt_=dt;
+    }
+    direction_=sign;
+    lastCounts_=counts;
+    lastTarget_=target;
+    return sign*(base+correction);
+  }
+
+ private:
+  int direction_=0;
+  double lastCounts_=0,lastTarget_=0,previousErrorMM_=0,previousDt_=0,integral_=0;
+};
 // Both modes use the same proportional mixer; only the chassis request is ramped.
 class WheelDriveController {
  public:
@@ -812,7 +865,7 @@ class WheelDriveController {
       if (stallTime_[i]>=wheel_drive_config::STALL_TIMEOUT_S) { Fault("Wheel stalled/encoder not changing",i); return; }
       if (wrongDirectionTime_[i]>=wheel_drive_config::WRONG_DIRECTION_TIMEOUT_S) { Fault("Encoder direction mismatch",i); return; }
     }
-    status_="Direct proportional mixer; encoders monitored; no compensation";
+    status_="Wheel mixer and encoder monitoring active";
   }
   constexpr double Output(int i) const {
     return i>=0 && i<3?output_[i]:0;

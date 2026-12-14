@@ -42,6 +42,7 @@ class Hardware {
   // uses the normal mixer with that same floor through the final Titan output.
   void DriveTapeRobotRelative(double left,double yawRadps,double maxOutput,double dt);
   void DriveRetreatRobotRelative(double forward,double maxOutput,double dt);
+  void DriveSpinSample(double duty,double dt);
   double GetWheelMeasuredMMps(int i) const { return wheelDrive_.MeasuredMMps(i); }
   bool HasDriveFault() const { return wheelDrive_.HasFault(); }
   std::string GetDriveStatus() const;
@@ -77,7 +78,7 @@ class Hardware {
   LineReading ReadLine();
 
  private:
-  enum class DriveOutputProfile { Normal, SlowTranslation };
+  enum class DriveOutputProfile { Normal, SlowTranslation, SpinSample };
   static bool TeleopMotorMotionAllowed();
   bool AutonomousMotorMotionAllowed() const;
   bool DriveMotorMotionAllowed() const;
@@ -87,6 +88,7 @@ class Hardware {
   bool autonomousDriveEnabled_=false;
   std::unique_ptr<studica::Cobra> cobra_;
   WheelDriveController wheelDrive_;
+  WheelVelocityControl wheelVelocity_[3];
   bool teleopWheelActive_=false;
   double wheelCommands_[localization_config::WHEEL_COUNT] = {0.0, 0.0, 0.0};
   studica::TitanQuad frontLeftMotor_{localization_config::TITAN_CAN_ID,
@@ -188,6 +190,7 @@ class RobotSubsystem : public frc2::SubsystemBase {
   enum class PositionStage { Idle, WaitingLift, InitialReference, Next, Driving, AwaitingTask,
     PreparingTape, AlignTapeHeading, Scan, Retreat, Complete, Stopped };
   void UpdatePositionDriver(double now,double dt,bool start,bool nextTask);
+  void UpdateSpinSample(double now,double dt);
   void EnterStage(PositionStage stage,const std::string& status);
   void UpdateRoute(double now,double dt);
   void UpdateTapeTask(double now,double dt);
@@ -212,6 +215,9 @@ class RobotSubsystem : public frc2::SubsystemBase {
   int activePosition_=-1;
   std::string positionStatus_="Route is configured in RobotConfig.h; enable Autonomous, then Run";
   nt::NetworkTableEntry nextTask_,goToGoal_,stopNavigation_;
+  nt::NetworkTableEntry spinButton_;
+  unsigned spinIndex_=0;
+  double spinStarted_=-1,spinBaseline_=-1,spinCounts_[3]={};
 
   bool autonomousSession_=false;
   std::string routineNotice_;
