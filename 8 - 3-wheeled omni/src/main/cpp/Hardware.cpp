@@ -198,7 +198,7 @@ void Hardware::DriveWithContext(double forward,double left,double yawRadps,
   // during translation, but still calibrate each participating wheel.
   const bool autonomousDrive=!teleop && profile!=DriveOutputProfile::SpinSample;
   if (autonomousDrive && !boundedTranslation)
-    motor_output::PrepareAutonomousVector(output,maxOutput,runningFloor);
+    motor_output::PrepareAutonomousVector(output,maxOutput,wheel_drive_config::MIXER_FLOOR);
   const bool regulate=autonomousDrive && wheel_drive_config::VELOCITY_FEEDBACK && !controller.HasFault();
   // Tape can transition directly to retreat without a stop. Discard the old
   // speed-error window without interrupting motion or clearing encoder faults.

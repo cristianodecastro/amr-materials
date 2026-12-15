@@ -99,6 +99,88 @@ void RobotSubsystem::UpdateSpinSample(double now, double dt) {
   finish(result);
 }
 
+// Open-floor measurement only. A button press runs one leg, never an automatic
+// return. Project raw encoder/gyro odometry onto the starting travel direction.
+std::string RobotSubsystem::BrakeLabel() const {
+  static const char* names[]={"Fwd","Back","Left","Right"};
+  return std::string(names[brakeIndex_%4])+" "+
+         DisplayNumber(wheel_drive_config::BRAKE_TEST_SPEEDS_MMPS[brakeIndex_/4],0);
+}
+
+void RobotSubsystem::UpdateBrakeSample(double now,double dt) {
+  using namespace wheel_drive_config;
+  const auto neutral=[this] {
+    hardware_.SetAutonomousDriveEnabled(false);
+    hardware_.StopDrive();
+  };
+  const auto finish=[&](const std::string& message) {
+    neutral();
+    brake_=BrakeSample{};
+    routineNotice_=message;
+  };
+  const auto in=NavigationSample(now,dt);
+  const auto& pose=in.motion.pose;
+  const double target=BRAKE_TEST_SPEEDS_MMPS[brakeIndex_/4];
+  if (!autonomousSession_ || !in.healthIssue.empty() || !robot_geometry::Finite(pose) || autoLiftStartupActive_ ||
+      liftCalibration_.Running() || !(dt>0 && dt<=MAX_SAMPLE_S) || !std::isfinite(now) ||
+      !(target>0 && target<=navigation_config::SPEED_MMPS))
+    return finish("Brake cancelled: "+(in.healthIssue.empty()?std::string("check lift, timing or speed"):in.healthIssue));
+
+  if (brake_.start<0) {
+    if (driveStoppedSince_<0 || now-driveStoppedSince_<BRAKE_TEST_STILL_S)
+      return finish("Start at rest");
+    brake_.origin=pose;
+    brake_.start=now;
+  }
+  const int direction=brakeIndex_%4;
+  const double sign=direction%2==0?1:-1;
+  const double angle=robot_geometry::ArenaAngle(brake_.origin.headingRad);
+  const double dx=pose.x_MM-brake_.origin.x_MM,dy=pose.y_MM-brake_.origin.y_MM;
+  const double forward=dx*std::cos(angle)+dy*std::sin(angle);
+  const double left=dy*std::cos(angle)-dx*std::sin(angle);
+  const double travel=sign*(direction<2?forward:left);
+  const double side=direction<2?left:forward;
+  if (travel < -navigation_config::POSITION_TOLERANCE_MM ||
+      std::hypot(dx,dy)>BRAKE_TEST_MAX_TRAVEL_MM || std::fabs(side)>BRAKE_TEST_MAX_SIDE_MM ||
+      std::fabs(robot_geometry::Wrap(pose.headingRad-brake_.origin.headingRad))>
+          robot_geometry::Radians(BRAKE_TEST_MAX_TURN_DEG))
+    return finish("Brake cancelled: travel or heading limit");
+
+  if (brake_.cut>=0) {
+    neutral();
+    if (now-brake_.cut>BRAKE_TEST_COAST_TIMEOUT_S) return finish("Brake: no stable stop");
+    if (driveStoppedSince_<brake_.cut || now-driveStoppedSince_<BRAKE_TEST_STILL_S) return;
+    const double coast=travel-brake_.cutDistance;
+    if (coast < -1 || brake_.speed<target*0.5) return finish("Brake: check travel or encoders");
+    const auto result=BrakeLabel()+" | "+DisplayNumber(brake_.speed,1)+" mm/s, "+
+                      DisplayNumber(coast,1)+" mm coast";
+    constexpr unsigned speeds=sizeof(BRAKE_TEST_SPEEDS_MMPS)/sizeof(BRAKE_TEST_SPEEDS_MMPS[0]);
+    brakeIndex_=(brakeIndex_+1)%(4*speeds);
+    return finish(result);
+  }
+
+  const double elapsed=now-brake_.start;
+  const double plateau=target/BRAKE_TEST_ACCEL_MMPS2+BRAKE_TEST_SETTLE_S;
+  if (elapsed>=plateau && brake_.sample<0) {
+    brake_.sample=now;
+    brake_.baseline=travel;
+  }
+  if (brake_.sample>=0 && now-brake_.sample>=BRAKE_TEST_SAMPLE_S) {
+    brake_.speed=(travel-brake_.baseline)/(now-brake_.sample);
+    brake_.cut=now;
+    brake_.cutDistance=travel;
+    neutral();
+    routineNotice_=BrakeLabel()+" | Measuring coast";
+    return;
+  }
+  const double speed=sign*std::min(target,BRAKE_TEST_ACCEL_MMPS2*(elapsed+dt));
+  routineNotice_=BrakeLabel()+" | Measuring speed";
+  hardware_.SetAutonomousDriveEnabled(true);
+  hardware_.DriveAutonomousRobotRelative(direction<2?speed:0,direction<2?0:speed,0,
+                                         localization_config::TELEOP_MAX_MOTOR_OUTPUT,dt);
+  if (hardware_.HasDriveFault()) finish(hardware_.GetDriveStatus());
+}
+
 // One scheduler tick. Route setup can advance into driving immediately.
 // The tape controller can also hand off directly to retreat within a tick.
 void RobotSubsystem::UpdatePositionDriver(double now, double dt, bool start, bool nextTask) {
@@ -613,6 +695,7 @@ bool GoalNavigationRoutine::InitializePose(const PoseInitialization& settings) {
   if (initialUseArea_ && !robot_geometry::Finite(initialArea_)) return reject("Starting area is not finite");
   for (auto& window : ranges_) window = RangeWindow{};
   for (auto& offset : rangeOffset_) offset = 0;
+  for (auto& track : wallTrack_) track = {};
   history_.clear();
   heading_.Reset();
   state_ = State::Reference;
@@ -1016,6 +1099,26 @@ void GoalNavigationRoutine::AdvanceRoute(const NavigationInput& in) {
   }
 }
 
+namespace {
+// Estimate straight-line minimum speed using the same active-wheel threshold
+// and bounded common scaling as the mixer. Do not force small diagonal
+// components up to an arbitrarily large chassis velocity.
+double ApproachFloor(double forward, double left) {
+  double projection[3], peak = 0;
+  for (int i = 0; i < 3; ++i) {
+    projection[i] = std::fabs(drive_kinematics::WheelSpeedMMps(i, forward, left, 0));
+    peak = std::max(peak, projection[i]);
+  }
+  if (peak <= 0) return 0;
+  double smallest = peak;
+  for (double p : projection)
+    if (p > 0 && p >= wheel_drive_config::AUTO_NEUTRAL_WHEEL_RATIO * peak)
+      smallest = std::min(smallest, p);
+  const double floor = wheel_drive_config::MIXER_FLOOR * localization_config::MAX_WHEEL_SPEED_MMPS;
+  return floor * std::min(1 / smallest, wheel_drive_config::VECTOR_PEAK_FLOOR_MULTIPLIER / peak);
+}
+}  // namespace
+
 void GoalNavigationRoutine::DriveRoute(const NavigationInput& in, double previousYaw) {
   const auto& m = in.motion;
   AdvanceRoute(in);
@@ -1074,22 +1177,32 @@ void GoalNavigationRoutine::DriveRoute(const NavigationInput& in, double previou
 
   const double tolerance = intermediate ? navigation_config::INTERMEDIATE_POSITION_TOLERANCE_MM
                                         : navigation_config::POSITION_TOLERANCE_MM;
+  const double angle = robot_geometry::ArenaAngle(m.pose.headingRad), co = std::cos(angle), si = std::sin(angle);
   if (distance <= tolerance) {
     // Neutral inside tolerance: do not turn a deceleration tail into minimum PWM.
     xyIntegral_[0].Reset();
     xyIntegral_[1].Reset();
     worldVX_ = worldVY_ = 0;
   } else {
-    const double cap =
-        intermediate ? navigation_config::SPEED_MMPS : navigation_detail::FinalSpeedLimit(distance);
+    double cap = navigation_config::SPEED_MMPS;
+    if (!intermediate) {
+      const double f = (co * dx + si * dy) / distance, l = (-si * dx + co * dy) / distance;
+      const double closing = std::max(0.0, f * in.forwardMMps + l * in.leftMMps);
+      const double floor = ApproachFloor(f, l);
+      cap = navigation_detail::BrakingLimit(distance, closing, floor);
+      // Near the floor, integrating a demand for slower motion only stores a
+      // push for the next correction. Keep proportional steering available.
+      if (cap <= floor + 1e-6) {
+        xyIntegral_[0].Reset();
+        xyIntegral_[1].Reset();
+      }
+    }
     const auto ramped = navigation_detail::PositionVelocityRequest(
         xyIntegral_, {dx, dy}, {worldVX_, worldVY_}, cap,
         intermediate ? navigation_config::MIN_PASS_SPEED_MMPS : 0, rampDt, !intermediate);
     worldVX_ = ramped.x;
     worldVY_ = ramped.y;
   }
-  const double angle = robot_geometry::ArenaAngle(m.pose.headingRad), co = std::cos(angle),
-               si = std::sin(angle);
   forward_ = co * worldVX_ + si * worldVY_;
   left_ = -si * worldVX_ + co * worldVY_;
   status_ = intermediate ? "Intermediate: XY PI + velocity ramp" : "Goal: XY PI + velocity ramp";
@@ -1285,7 +1398,6 @@ void GoalNavigationRoutine::CorrectFromWalls(NavigationInput& in, bool assist) {
     history_.push_back({m.now, m.pose});
   while (history_.size() > 1 && history_[1].time < m.now - navigation_config::WALL_HISTORY_S)
     history_.erase(history_.begin());
-  bool changed[2] = {};
   for (int sensor = 0; sensor < 4; ++sensor) {
     auto& window = ranges_[sensor];
     if (!UsableRange(in, sensor)) {
@@ -1306,7 +1418,12 @@ void GoalNavigationRoutine::CorrectFromWalls(NavigationInput& in, bool assist) {
       window.count = 0;
       continue;
     }
-    if (window.count && (window.axis[0] != hit.axis || window.wall[0] != hit.wall)) window.count = 0;
+    if (window.count) {
+      const double previous = window.stamp[(window.next + 2) % 3];
+      const double stale = sensor % 2 ? localization_config::SONAR_READING_STALE_S : localization_config::SENSOR_STALE_S;
+      if (window.axis[0] != hit.axis || window.wall[0] != hit.wall || in.stamp[sensor] - previous > stale)
+        window.count = 0;
+    }
     if (!window.count) window.next = 0;
     const unsigned slot = window.next;
     window.offset[slot] = (hit.distance - in.rangeMM[sensor]) * ray.direction[hit.axis];
@@ -1316,32 +1433,51 @@ void GoalNavigationRoutine::CorrectFromWalls(NavigationInput& in, bool assist) {
     window.wall[slot] = hit.wall;
     window.next = (slot + 1) % 3;
     window.count = std::min(3u, window.count + 1);
-    if (window.count == 3) changed[hit.axis] = true;
   }
-  bool supported[2] = {};
+  // A stopped capture only collects ranges. Never drive a permanent pose
+  // correction from these moving estimates or replay an old reading.
+  using namespace navigation_config;
+  const char* state[2] = {"odom", "odom"};
   for (int axis = 0; axis < 2; ++axis) {
+    auto& track = wallTrack_[axis];
+    WallEvidence evidence;
     double bias = 0;
-    supported[axis] = StableWallBias(in, axis, bias);
-    if (assist && supported[axis] && changed[axis])
-      rangeOffset_[axis] += std::max(-navigation_config::WALL_MAX_STEP_MM,
-                                     std::min(navigation_config::WALL_MAX_STEP_MM,
-                                              navigation_config::WALL_BLEND * (bias - rangeOffset_[axis])));
+    if (!assist) continue;
+    const bool supported = StableWallBias(in, axis, bias, -1, -1, 0, &evidence);
+    if (supported && evidence.stamp > track.stamp) {
+      const double elapsed = track.stamp < 0 ? m.dt : evidence.stamp - track.stamp;
+      const double dt = std::min(elapsed, WALL_MAX_INTERVAL_S);
+      const double alpha = -std::expm1(-dt * evidence.confidence / WALL_BLEND_TAU_S);
+      const double step = dt * WALL_CORRECTION_MMPS;
+      rangeOffset_[axis] += std::max(-step, std::min(step, alpha * (bias - rangeOffset_[axis])));
+      track = {evidence.stamp, 0, 0};
+    } else if (track.stamp >= 0) {
+      track.travel += std::hypot(in.forwardMMps, in.leftMMps) * m.dt;
+      track.turn += std::fabs(m.yawRateRadps) * m.dt;
+    }
+    if (supported) state[axis] = "live";
+    else if (track.stamp >= 0) {
+      const bool uncertain = m.now - track.stamp > WALL_CARRY_S || track.travel > WALL_CARRY_MM ||
+                             track.turn > robot_geometry::Radians(WALL_CARRY_DEG);
+      state[axis] = uncertain ? "uncertain" : "carried";
+    }
   }
   // This is a bounded estimate of encoder bias, never integrated sensor velocity.
   in.motion.pose.x_MM += rangeOffset_[0];
   in.motion.pose.y_MM += rangeOffset_[1];
-  wallStatus_ = std::string("Stable wall support: X ") + (supported[0] ? "active" : "encoder") + ", Y " +
-                (supported[1] ? "active" : "encoder");
+  wallStatus_ = assist ? std::string(state[0]) + " / " + state[1] : "Collecting";
 }
 
 bool GoalNavigationRoutine::StableWallBias(const NavigationInput& in, int axis, double& value, double wall,
-                                           double since, double headingDelta) const {
+                                           double since, double headingDelta, WallEvidence* evidence) const {
+  double weights = 0;
   double low = 1e9, high = -1e9, total = 0;
   unsigned count = 0;
   double bestNormal = -1, bestValue = 0;
   for (int sensor = 0; sensor < 4; ++sensor) {
     const auto& window = ranges_[sensor];
     if (window.count < 3 || window.axis[0] != axis || !UsableRange(in, sensor)) continue;
+    if (history_.empty() || *std::min_element(window.stamp, window.stamp + 3) < history_.front().time) continue;
     if (wall >= 0 && window.wall[0] != wall) continue;
     if (since >= 0 && *std::min_element(window.stamp, window.stamp + 3) < std::max(since, in.stoppedSince))
       continue;
@@ -1368,9 +1504,22 @@ bool GoalNavigationRoutine::StableWallBias(const NavigationInput& in, int axis, 
     const double candidate = Median3(offsets);
     low = std::min(low, candidate);
     high = std::max(high, candidate);
-    total += candidate;
+    const double stamp = *std::max_element(window.stamp, window.stamp + 3);
+    const double normal = std::fabs(SensorRay(SamplePose(stamp), sensor).direction[axis]);
+    double weight = 1;
+    if (evidence) {
+      // Stable windows still vary in quality. Prefer normal beams, tight
+      // clusters and shorter ranges. Clearance keeps its independent raw guard.
+      const double spread = (maximum - minimum) / navigation_config::WALL_SAMPLE_SPREAD_MM;
+      const double rangeLimit = sensor%2 ? localization_config::SONAR_MAX_RANGE_MM :
+                                           localization_config::IR_MAX_RANGE_MM;
+      const double range = Median3(window.range) / rangeLimit;
+      weight = normal * normal / (1 + spread * spread + range * range);
+      evidence->stamp = std::max(evidence->stamp, stamp);
+    }
+    total += weight * candidate;
+    weights += weight;
     ++count;
-    const double normal = std::fabs(SensorRay(in.motion.pose, sensor).direction[axis]);
     if (normal > bestNormal) {
       bestNormal = normal;
       bestValue = candidate;
@@ -1379,7 +1528,12 @@ bool GoalNavigationRoutine::StableWallBias(const NavigationInput& in, int axis, 
   if (!count || high - low > navigation_config::WALL_SAMPLE_SPREAD_MM) return false;
   // Once stopped, prefer the most perpendicular consistent beam. A single
   // wall contributes only its normal coordinate, never tangent position/yaw.
-  value = since >= 0 ? bestValue : total / count;
+  value = since >= 0 ? bestValue : total / weights;
+  if (evidence) {
+    const double translation = std::hypot(in.forwardMMps, in.leftMMps) / navigation_config::SPEED_MMPS;
+    const double rotation = std::fabs(in.motion.yawRateRadps) / navigation_config::MAX_YAW_RATE_RADPS;
+    evidence->confidence = std::min(1.0, weights) / (1 + translation * translation + rotation * rotation);
+  }
   return true;
 }
 
@@ -1520,6 +1674,7 @@ ArenaPoint GoalNavigationRoutine::ReferenceStopped(const NavigationInput& in, do
   // coordinates stay at the raw stopped pose. Rear-pair yaw, when accepted,
   // is a separate bounded reference. Start the next observer fresh.
   for (auto& offset : rangeOffset_) offset = 0;
+  for (auto& track : wallTrack_) track = {};
   ClearRangeWindow();
   controlPose_ = {in.motion.pose.x_MM + correction.x, in.motion.pose.y_MM + correction.y,
                   robot_geometry::Wrap(in.motion.pose.headingRad + headingCorrectionRad_)};

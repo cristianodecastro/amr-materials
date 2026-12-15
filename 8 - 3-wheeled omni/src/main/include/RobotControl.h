@@ -192,6 +192,8 @@ class RobotSubsystem : public frc2::SubsystemBase {
     PreparingTape, AlignTapeHeading, Scan, Retreat, Complete, Stopped };
   void UpdatePositionDriver(double now,double dt,bool start,bool nextTask);
   void UpdateSpinSample(double now,double dt);
+  void UpdateBrakeSample(double now,double dt);
+  std::string BrakeLabel() const;
   void EnterStage(PositionStage stage,const std::string& status);
   void UpdateRoute(double now,double dt);
   void UpdateTapeTask(double now,double dt);
@@ -217,6 +219,13 @@ class RobotSubsystem : public frc2::SubsystemBase {
   std::string positionStatus_="Route is configured in RobotConfig.h; enable Autonomous, then Run";
   nt::NetworkTableEntry nextTask_,goToGoal_,stopNavigation_;
   nt::NetworkTableEntry spinButton_;
+  nt::NetworkTableEntry brakeButton_;
+  unsigned brakeIndex_=0;
+  struct BrakeSample {
+    double start=-1, sample=-1, cut=-1;
+    double baseline=0, cutDistance=0, speed=0;
+    RobotPose origin{};
+  } brake_;
   unsigned spinIndex_=0;
   double spinStarted_=-1,spinBaseline_=-1,spinCounts_[3]={};
 

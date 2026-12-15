@@ -44,6 +44,8 @@ void RobotSubsystem::InitializeDashboard() {
   InitializeManipulatorDashboard();
 }
 void RobotSubsystem::StopAll() {
+  brake_=BrakeSample{};
+  brakeButton_.SetBoolean(false);
   spinStarted_=-1;
   spinButton_.SetBoolean(false);
   if (PositionDriverRunning()) StopPositionDriver("Position sequence cancelled by mode/Disable");
@@ -100,16 +102,24 @@ void RobotSubsystem::Periodic() {
   };
   const bool nextTask=pressed(nextTask_),run=pressed(goToGoal_),stopNav=pressed(stopNavigation_);
   const bool spin=pressed(spinButton_);
+  const bool brake=pressed(brakeButton_);
   if (enabled && frc::RobotState::IsAutonomous() && !frc::RobotState::IsTest()) {
     if (stopNav) {
+      brake_=BrakeSample{};
       spinStarted_=-1;
       StopPositionDriver("Position sequence stopped");
       if (navigation_.IsRunning()) navigation_.Abort();
       if (autoLiftStartupActive_ || liftCalibration_.Running()) StopAutonomousLift();
-    } else if (spinStarted_>=0 || (spin && !PositionDriverRunning() && !run && !nextTask)) {
+    } else if (brake_.start>=0) {
+      UpdateBrakeSample(now,dt);
+    } else if (spinStarted_>=0) {
       UpdateSpinSample(now,dt);
     } else if (run || nextTask || PositionDriverRunning()) {
       UpdatePositionDriver(now,dt,run,nextTask);
+    } else if (brake && !spin) {
+      UpdateBrakeSample(now,dt);
+    } else if (spin && !brake) {
+      UpdateSpinSample(now,dt);
     } else {
       hardware_.SetAutonomousDriveEnabled(false); hardware_.StopDrive();
       if (liftCalibration_.Running() || autoLiftStartupActive_)
@@ -168,6 +178,11 @@ void RobotSubsystem::UpdateLift(double now) {
     StopAutonomousLift(); return;
   }
   if (calibrate && !liftCalibration_.Running()) {
+    if (brake_.start>=0 || spinStarted_>=0) {
+      brake_=BrakeSample{};
+      spinStarted_=-1;
+      routineNotice_="Drive measurement cancelled for lift calibration";
+    }
     if (PositionDriverRunning()) StopPositionDriver("Position sequence stopped for lift calibration");
     BeginLiftCalibration(now,autonomous && !autoLiftInitialized_);
   }
@@ -361,7 +376,10 @@ void RobotSubsystem::InitializeSensingDashboard() {
     }).WithPosition(i*2,2).WithSize(2,1);
   }
   tab.AddString("Line alignment",[this] { return tapeSearch_.Status(); })
-      .WithPosition(0,3).WithSize(5,1);
+      .WithPosition(0,3).WithSize(3,1);
+  tab.AddString("Wall support X / Y",[this] {
+    return positionStage_==PositionStage::Driving?navigation_.WallSupportStatus():std::string("Idle");
+  }).WithPosition(3,3).WithSize(2,1);
   tab.AddString("Rear wall yaw (last)",[this] { return navigation_.SonarHeadingStatus(); })
       .WithPosition(5,3).WithSize(3,1);
 }
@@ -398,14 +416,18 @@ void RobotSubsystem::InitializeNavigationDashboard() {
           DisplayWallInput(pose.yMM)+","+DisplayWallInput(pose.headingDeg)+")";
     }
     return route;
-  }).WithPosition(0,2).WithSize(5,1);
-  tab.AddString("Code initialization - walls,heading",[] {
+  }).WithPosition(0,2).WithSize(4,1);
+  brakeButton_=tab.Add("Brake test",false).WithWidget(frc::BuiltInWidgets::kToggleButton)
+      .WithPosition(4,2).WithSize(1,1).GetEntry();
+  brakeButton_.SetBoolean(false);
+  tab.AddString("Brake mm/s",[this] { return BrakeLabel(); }).WithPosition(5,2).WithSize(1,1);
+  tab.AddString("Start walls, heading",[] {
     const auto& start=position_driver_config::INITIAL_POSITION;
     return std::string(start.name)+" | X="+(start.wallXMM>=0?DisplayWallInput(start.wallXMM):"keep")+
         " Y="+(start.wallYMM>=0?DisplayWallInput(start.wallYMM):"keep")+
         " H="+(position_driver_config::SET_INITIAL_HEADING?DisplayWallInput(start.headingDeg):"keep");
-  }).WithPosition(5,2).WithSize(3,1);
-  tab.AddString("Navigation P8-r76",[this] {
+  }).WithPosition(6,2).WithSize(2,1);
+  tab.AddString("Navigation P8-r77",[this] {
     if (hardware_.HasDriveFault()) return hardware_.GetDriveStatus();
     if (autoLiftStartupActive_) return std::string("First Auto: calibrating lift");
     if (!routineNotice_.empty()) return routineNotice_;

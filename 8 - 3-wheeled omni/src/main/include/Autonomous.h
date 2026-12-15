@@ -226,6 +226,14 @@ constexpr double FinalSpeedLimit(double distance) {
   return navigation_config::FINAL_SPEED_MMPS+
       (navigation_config::SPEED_MMPS-navigation_config::FINAL_SPEED_MMPS)*smooth;
 }
+// Plan the powered ramp down to the slowest sustainable speed. The distance
+// coasted after neutral is a separate measurement, not the commanded ramp.
+constexpr double BrakingLimit(double distance,double closing,double minimum) {
+  using namespace navigation_config;
+  const double available=std::max(0.0,distance-POSITION_TOLERANCE_MM-closing*BRAKE_RESPONSE_S);
+  const double braking=std::sqrt(minimum*minimum+2*FINAL_DECEL_MMPS2*available);
+  return std::min(SPEED_MMPS,std::max(minimum,std::min(FinalSpeedLimit(distance),braking)));
+}
 }
 // Editable pose route with optional range-based XY odometry support.
 class GoalNavigationRoutine {
@@ -290,7 +298,9 @@ class GoalNavigationRoutine {
   bool CollectStoppedRanges(const NavigationInput& in,double wallXMM,double wallYMM);
   bool PendingStoppedRanges(const NavigationInput& in,double wallXMM,double wallYMM) const;
   ArenaPoint ReferenceStopped(const NavigationInput& in,double wallXMM,double wallYMM,double since);
-  bool StableWallBias(const NavigationInput& in,int axis,double& value,double wall=-1,double since=-1,double headingDelta=0) const;
+  struct WallEvidence { double stamp=-1, confidence=0; };
+  bool StableWallBias(const NavigationInput& in,int axis,double& value,double wall=-1,double since=-1,
+                      double headingDelta=0,WallEvidence* evidence=nullptr) const;
   void ReferenceRearHeading(const NavigationInput& in,double wallXMM,double wallYMM,double since);
   void LimitClearance(const NavigationInput& in);
   RobotPose SamplePose(double stamp) const;
@@ -324,6 +334,8 @@ class GoalNavigationRoutine {
     unsigned count=0,next=0;
   };
   RangeWindow ranges_[4];
+  struct WallTrack { double stamp=-1, travel=0, turn=0; };
+  WallTrack wallTrack_[2];
   double consumedStamp_[4]={-1,-1,-1,-1};
   double rangeOffset_[2]={0,0},goalWall_[2]={-1,-1};
   ArenaPoint positionCorrection_={0,0};

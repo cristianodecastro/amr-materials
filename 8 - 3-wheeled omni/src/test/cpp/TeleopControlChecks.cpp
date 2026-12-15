@@ -480,6 +480,13 @@ constexpr bool FinalStoppingEnvelopeIsSmoothAndBounded() {
   return navigation_config::FINAL_DECEL_MMPS2<navigation_config::ACCEL_MMPS2;
 }
 static_assert(FinalStoppingEnvelopeIsSmoothAndBounded(),"Stop-goal speed tapers continuously to the configured final speed with gentler deceleration");
+static_assert(Near(navigation_detail::BrakingLimit(navigation_config::POSITION_TOLERANCE_MM,0,100),
+                   std::min(navigation_config::SPEED_MMPS,std::max(100.0,navigation_config::FINAL_SPEED_MMPS))),
+              "Powered approach ends at the attainable speed floor");
+static_assert(navigation_detail::BrakingLimit(350,300,80)<=navigation_detail::BrakingLimit(350,0,80),
+              "Closing velocity cannot increase the braking speed limit");
+static_assert(navigation_detail::BrakingLimit(2000,0,80)<=navigation_config::SPEED_MMPS,
+              "A distant target cannot override the navigation speed limit");
 
 constexpr bool MirroredMotionRouteAndFourStops() {
   using namespace position_driver_config;

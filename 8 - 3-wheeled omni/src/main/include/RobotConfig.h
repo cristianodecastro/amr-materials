@@ -133,8 +133,10 @@ static constexpr double HEADING_I_LIMIT_DPS=10;
 // Derived integral cap in rad/s; tune HEADING_I_LIMIT_DPS, not this conversion.
 static constexpr double HEADING_I_LIMIT_RADPS=HEADING_I_LIMIT_DPS*robot_geometry::PI/180;
 
-// Stable wall-bias blend (0..1); higher reacts faster but passes more range noise.
-static constexpr double WALL_BLEND=0.25;
+// Time for a reliable moving reference to remove about 63% of the residual.
+static constexpr double WALL_BLEND_TAU_S=0.24;
+// Lower the correction rate if acquiring a wall causes a visible jerk.
+static constexpr double WALL_CORRECTION_MMPS=60;
 // Rear-sonar heading reference weight (0..1); lower trusts each stopped check less.
 static constexpr double SONAR_HEADING_BLEND=0.5;
 // Storage final alignment trusts a fully validated rear-wall observation more strongly.
@@ -356,6 +358,16 @@ static constexpr double DIRECTION_GRACE_S=0.30,WRONG_DIRECTION_TIMEOUT_S=0.25;
 static constexpr int SPIN_PERCENT[]={12,15,20,25,30,35,40};
 static constexpr double SPIN_SETTLE_S=0.6,SPIN_MEASURE_S=0.8;
 
+// Brake test: one robot-relative straight run per press, on clear floor.
+static constexpr double BRAKE_TEST_SPEEDS_MMPS[]={160,220,280};
+static constexpr double BRAKE_TEST_ACCEL_MMPS2=300;
+static constexpr double BRAKE_TEST_SETTLE_S=0.35,BRAKE_TEST_SAMPLE_S=0.20;
+static constexpr double BRAKE_TEST_STILL_S=0.25,BRAKE_TEST_COAST_TIMEOUT_S=2;
+static constexpr double BRAKE_TEST_MAX_TRAVEL_MM=400,BRAKE_TEST_MAX_SIDE_MM=60;
+static constexpr double BRAKE_TEST_MAX_TURN_DEG=10;
+static_assert(BRAKE_TEST_ACCEL_MMPS2>0 && BRAKE_TEST_SAMPLE_S>0 && BRAKE_TEST_STILL_S>0,
+              "Invalid brake test configuration");
+
 // Spin measurements in mm/s. Changing future test steps must not relabel these.
 struct WheelSample {
   double duty;
@@ -396,6 +408,10 @@ constexpr double MinimumWheelSpeed() {
   return speed;
 }
 static constexpr double MIN_WHEEL_SPEED_MMPS=MinimumWheelSpeed();
+// Mixer units are fractions of nominal no-load speed. Electrical duty is
+// clamped separately, after the measured speed-to-PWM conversion.
+static constexpr double MIXER_FLOOR=VELOCITY_FEEDBACK?
+    MIN_WHEEL_SPEED_MMPS/localization_config::MAX_WHEEL_SPEED_MMPS:MIN_RUNNING_OUTPUT;
 }
 
 namespace yaw_stability_config {
@@ -471,6 +487,10 @@ static constexpr double FINAL_SLOWDOWN_DISTANCE_MM=350;
 static constexpr double FINAL_SPEED_MMPS=30;
 // Maximum requested slowing rate near a stop goal (mm/s^2); lower is gentler.
 static constexpr double FINAL_DECEL_MMPS2=150;
+// Provisional command latency. Coast after neutral is measured separately.
+static constexpr double BRAKE_RESPONSE_S=0.04;
+static_assert(BRAKE_RESPONSE_S>=0 && WALL_BLEND_TAU_S>0 && WALL_CORRECTION_MMPS>0,
+              "Invalid braking or wall response");
 static_assert(FINAL_SLOWDOWN_DISTANCE_MM>POSITION_TOLERANCE_MM && FINAL_SPEED_MMPS>0 &&
     FINAL_SPEED_MMPS<=SPEED_MMPS && FINAL_DECEL_MMPS2>0,
     "Final stopping envelope must fit the position tolerance and global speed limit");
@@ -492,10 +512,15 @@ static constexpr double INTERMEDIATE_HEADING_TOLERANCE_RAD=INTERMEDIATE_HEADING_
 static constexpr double MIN_SEGMENT_MM=1;
 static constexpr unsigned MAX_INTERMEDIATE_POINTS=32;
 // Conservative wall association and complementary XY correction, Auto only.
-static constexpr double WALL_MAX_INNOVATION_MM=100,WALL_MAX_STEP_MM=5;
+static constexpr double WALL_MAX_INNOVATION_MM=100;
+// Cap elapsed time on reacquisition. Keep the last offset through gaps.
+static constexpr double WALL_MAX_INTERVAL_S=0.12;
+static constexpr double WALL_CARRY_MM=350,WALL_CARRY_DEG=30,WALL_CARRY_S=2;
 static constexpr double WALL_HISTORY_S=0.6,REFERENCE_MIN_COMPONENT=0.95;
 // Three independent observations must agree before ranges steer the driving pose.
 static constexpr double WALL_SAMPLE_SPREAD_MM=20;
+static_assert(WALL_MAX_INTERVAL_S>0 && WALL_SAMPLE_SPREAD_MM>0 && WALL_HISTORY_S>0,
+              "Wall timing and measurement spread must be positive");
 // Rear-pair yaw references are optional, stopped-only, and never gate movement.
 static constexpr bool SONAR_HEADING_ENABLED=true;
 // Reject large gyro/sonar disagreements rather than guessing the correct wall/angle.
