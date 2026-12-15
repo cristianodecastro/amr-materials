@@ -151,12 +151,12 @@ void Hardware::DriveAutonomousRobotRelative(double forward,double left,double ya
 }
 
 void Hardware::DriveTapeRobotRelative(double left,double yawRadps,double maxOutput,double dt) {
-  DriveWithContext(0,left,yawRadps,maxOutput,dt,WheelDriveContext::Autonomous,DriveOutputProfile::SlowTranslation);
+  DriveWithContext(0,left,yawRadps,maxOutput,dt,WheelDriveContext::Autonomous,DriveOutputProfile::Tape);
 }
 
 void Hardware::DriveRetreatRobotRelative(double forward,double maxOutput,double dt) {
   if (forward>0) { StopDrive(); return; }
-  DriveWithContext(forward,0,0,maxOutput,dt,WheelDriveContext::Autonomous,DriveOutputProfile::SlowTranslation);
+  DriveWithContext(forward,0,0,maxOutput,dt,WheelDriveContext::Autonomous,DriveOutputProfile::Retreat);
 }
 
 void Hardware::DriveSpinSample(double duty,double dt) {
@@ -191,22 +191,24 @@ void Hardware::DriveWithContext(double forward,double left,double yawRadps,
   else controller.UpdateAutonomous(desired,counts,dt,maxOutput);
   double output[3]; for (int i=0;i<3;++i) output[i]=controller.Output(i);
   const double runningFloor=wheel_drive_config::MIN_RUNNING_OUTPUT;
-  const bool boundedTranslation=profile==DriveOutputProfile::SlowTranslation &&
+  const bool slowTask=profile==DriveOutputProfile::Tape || profile==DriveOutputProfile::Retreat;
+  const bool boundedTranslation=slowTask &&
       (std::fabs(forward)>=wheel_drive_config::COMMAND_STOP_MMPS || std::fabs(left)>=wheel_drive_config::COMMAND_STOP_MMPS);
-  // SlowTranslation already fits yaw around a bounded translation command.
-  // Common floor boosting here would defeat the narrow translation ramp.
-  // Encoder monitoring, final polarity, global floor, cap and mode gates still apply.
-  if (!teleop && !boundedTranslation && profile!=DriveOutputProfile::SpinSample)
+  // Slow tasks already bound their translation ramp. Skip common scaling
+  // during translation, but still calibrate each participating wheel.
+  const bool autonomousDrive=!teleop && profile!=DriveOutputProfile::SpinSample;
+  if (autonomousDrive && !boundedTranslation)
     motor_output::PrepareAutonomousVector(output,maxOutput,runningFloor);
-  const bool regulate=wheel_drive_config::VELOCITY_FEEDBACK && !teleop &&
-      profile==DriveOutputProfile::Normal && !controller.HasFault();
+  const bool regulate=autonomousDrive && wheel_drive_config::VELOCITY_FEEDBACK && !controller.HasFault();
+  // Tape can transition directly to retreat without a stop. Discard the old
+  // speed-error window without interrupting motion or clearing encoder faults.
   for (int i=0;i<3;++i) {
+    if (!regulate || profile!=lastDriveProfile_) wheelVelocity_[i].Reset();
     if (regulate)
       output[i]=wheelVelocity_[i].Regulate(i,output[i],counts[i],dt,maxOutput);
-    else
-      wheelVelocity_[i].Reset();
     SetWheelPwm(i,output[i],maxOutput,runningFloor);
   }
+  lastDriveProfile_=profile;
 }
 
 std::string Hardware::GetDriveStatus() const {

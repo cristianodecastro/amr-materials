@@ -78,7 +78,8 @@ class Hardware {
   LineReading ReadLine();
 
  private:
-  enum class DriveOutputProfile { Normal, SlowTranslation, SpinSample };
+  enum class DriveOutputProfile { Normal, Tape, Retreat, SpinSample };
+  DriveOutputProfile lastDriveProfile_=DriveOutputProfile::Normal;
   static bool TeleopMotorMotionAllowed();
   bool AutonomousMotorMotionAllowed() const;
   bool DriveMotorMotionAllowed() const;

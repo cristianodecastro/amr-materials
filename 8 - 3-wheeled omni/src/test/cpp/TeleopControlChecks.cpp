@@ -5,6 +5,24 @@
 namespace {
 constexpr double Abs(double x) { return x<0?-x:x; }
 constexpr bool Near(double a,double b) { return Abs(a-b)<1e-7; }
+// Check the inverse mapping at each measured speed and midway between samples.
+constexpr bool CheckWheelCalibration() {
+  for (int wheel=0;wheel<3;++wheel) {
+    for (int sign=-1;sign<=1;sign+=2) {
+      double speed=0,duty=0;
+      for (const auto& row:wheel_drive_config::WHEEL_SAMPLES) {
+        const double next=sign>0?row.ccw[wheel]:row.cw[wheel];
+        if (!Near(WheelVelocityControl::Feedforward(wheel,sign,next),row.duty) ||
+            !Near(WheelVelocityControl::Feedforward(wheel,sign,(speed+next)/2),(duty+row.duty)/2))
+          return false;
+        speed=next;
+        duty=row.duty;
+      }
+    }
+  }
+  return true;
+}
+static_assert(CheckWheelCalibration(),"Check wheel direction and calibration interpolation");
 constexpr bool Stopped(const TeleopDriveController& c) {
   return c.GetForwardMMps()==0 && c.GetLeftMMps()==0 && c.GetYawRateRadps()==0;
 }

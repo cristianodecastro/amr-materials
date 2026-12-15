@@ -476,13 +476,11 @@ void RobotSubsystem::UpdateNavigation(double now, double dt, bool reference) {
                      navigation_.GetState() == GoalNavigationRoutine::State::AligningHeading;
   hardware_.SetAutonomousDriveEnabled(drive);
   if (drive) {
-    // Pre-scan alignment shares navigation's heading logic, but belongs to
-    // the tape task and must keep its original unregulated yaw output.
-    if (positionStage_ == PositionStage::AlignTapeHeading)
-      hardware_.DriveTapeRobotRelative(0, navigation_.Yaw(), localization_config::TELEOP_MAX_MOTOR_OUTPUT, dt);
-    else
-      hardware_.DriveAutonomousRobotRelative(navigation_.Forward(), navigation_.Left(), navigation_.Yaw(),
-                                             localization_config::TELEOP_MAX_MOTOR_OUTPUT, dt);
+    // Pre-scan alignment uses the same calibrated yaw drive, with XY held at zero.
+    const bool alignOnly = positionStage_ == PositionStage::AlignTapeHeading;
+    hardware_.DriveAutonomousRobotRelative(alignOnly ? 0 : navigation_.Forward(),
+                                           alignOnly ? 0 : navigation_.Left(), navigation_.Yaw(),
+                                           localization_config::TELEOP_MAX_MOTOR_OUTPUT, dt);
     if (hardware_.HasDriveFault()) {
       navigation_.Fail(hardware_.GetDriveStatus());
       hardware_.SetAutonomousDriveEnabled(false);

@@ -566,7 +566,7 @@ inline constexpr double OutputDenominator(const double (&wheelSpeed)[3],
 }  // namespace drive_kinematics
 
 namespace motor_output {
-// Tape/retreat translation is bounded in duty space, before integer-percent IO.
+// Tape/retreat ramps use normalized requests before per-wheel calibration.
 // Fit yaw into the available wheel headroom instead of boosting the whole
 // translation vector to rescue one wheel below the shared running floor.
 struct SlowDriveRequest {
@@ -751,6 +751,23 @@ class WheelVelocityControl {
  public:
   void Reset() { *this=WheelVelocityControl{}; }
 
+  // Select the wheel direction before applying electrical polarity. Straight
+  // travel uses opposite curves for M0 and M2 even when chassis yaw is zero.
+  static constexpr double Feedforward(int wheel,int sign,double speed) {
+    double previousSpeed=0,previousDuty=0;
+    for (const auto& row:wheel_drive_config::WHEEL_SAMPLES) {
+      const double nextSpeed=sign>0?row.ccw[wheel]:row.cw[wheel];
+      if (speed<=nextSpeed) {
+        const double fraction=(speed-previousSpeed)/(nextSpeed-previousSpeed);
+        return previousDuty+fraction*(row.duty-previousDuty);
+      }
+      previousSpeed=nextSpeed;
+      previousDuty=row.duty;
+    }
+    // Above the last sample keep the measured offset and the nominal slope.
+    return previousDuty+(speed-previousSpeed)/localization_config::MAX_WHEEL_SPEED_MMPS;
+  }
+
   double Regulate(int wheel,double request,double counts,double dt,double cap) {
     using namespace wheel_drive_config;
     using namespace localization_config;
@@ -759,12 +776,10 @@ class WheelVelocityControl {
       return 0;
     }
     const int sign=request>0?1:-1;
-    // The mixer has already scaled the vector and suppressed neutral wheels.
-    // Do not integrate an error against speeds below the electrical floor.
-    const double duty=std::min(cap,std::max(MIN_RUNNING_OUTPUT,std::fabs(request)));
-    const double target=duty*MAX_WHEEL_SPEED_MMPS;
-    const double base=std::min(cap,std::max(MIN_RUNNING_OUTPUT,
-        KS[wheel]+(KV[wheel]>0?KV[wheel]*target:duty)));
+    // Recover velocity from the normalized mixer output. Apply the measured
+    // duty before adding the bounded encoder correction below.
+    const double target=std::max(MIN_WHEEL_SPEED_MMPS,std::fabs(request)*MAX_WHEEL_SPEED_MMPS);
+    const double base=std::min(cap,std::max(MIN_RUNNING_OUTPUT,Feedforward(wheel,sign,target)));
     if (sign!=direction_ || !(dt>0 && dt<=MAX_SAMPLE_S)) Reset();
 
     double correction=0;
