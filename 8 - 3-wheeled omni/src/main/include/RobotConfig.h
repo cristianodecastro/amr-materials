@@ -373,7 +373,10 @@ struct WheelSample {
   double duty;
   double ccw[3],cw[3];  // Magnitudes for M0, M1, M2 in each group
 };
-static constexpr WheelSample WHEEL_SAMPLES[]={
+// Manual choice: neither characterization recorded the voltage under load.
+// False selects the earlier session. Spin tests always bypass these tables.
+static constexpr bool USE_FULL_BATTERY_SAMPLES=true;
+static constexpr WheelSample EARLIER_SAMPLES[]={
   // PWM    CCW M0     M1     M2     CW M0     M1     M2
   {0.12, { 65.1,  63.7,  60.2}, { 67.0,  67.3,  62.2}},
   {0.15, { 78.0,  79.6,  74.1}, { 80.1,  76.3,  72.3}},
@@ -383,9 +386,22 @@ static constexpr WheelSample WHEEL_SAMPLES[]={
   {0.35, {201.3, 195.9, 186.8}, {188.5, 186.3, 181.8}},
   {0.40, {226.5, 224.6, 218.9}, {215.1, 206.9, 204.7}}
 };
-constexpr bool ValidWheelSamples() {
+// Full battery. Average repeat readings at CW 12/15/20% and CCW 40%.
+static constexpr WheelSample FULL_BATTERY_SAMPLES[]={
+  // PWM        CCW M0      M1      M2      CW M0      M1      M2
+  {0.12, { 70.90,  72.20,  67.00}, { 71.15,  70.60,  66.50}},
+  {0.15, { 83.50,  84.60,  79.30}, { 84.70,  82.20,  79.20}},
+  {0.20, {111.90, 114.10, 104.80}, {114.05, 113.25, 103.90}},
+  {0.25, {145.50, 143.90, 133.70}, {137.20, 134.30, 129.50}},
+  {0.30, {169.20, 166.60, 158.30}, {167.40, 165.50, 159.50}},
+  {0.35, {196.40, 196.20, 186.60}, {195.70, 192.20, 189.50}},
+  {0.40, {227.65, 229.95, 220.55}, {227.10, 222.20, 220.20}}
+};
+static constexpr const auto& WHEEL_SAMPLES=USE_FULL_BATTERY_SAMPLES?FULL_BATTERY_SAMPLES:EARLIER_SAMPLES;
+template <unsigned N>
+constexpr bool ValidWheelSamples(const WheelSample (&samples)[N]) {
   WheelSample previous{};
-  for (const auto& row:WHEEL_SAMPLES) {
+  for (const auto& row:samples) {
     if (!(row.duty>previous.duty && row.duty<=1)) return false;
     for (int i=0;i<3;++i)
       if (!(row.ccw[i]>previous.ccw[i] && row.cw[i]>previous.cw[i])) return false;
@@ -393,7 +409,8 @@ constexpr bool ValidWheelSamples() {
   }
   return true;
 }
-static_assert(ValidWheelSamples(),"Wheel calibration must increase in duty and speed");
+static_assert(ValidWheelSamples(EARLIER_SAMPLES) && ValidWheelSamples(FULL_BATTERY_SAMPLES),
+              "Wheel calibration must increase in duty and speed");
 
 // Lowest shared turning speed at the measured floor. Fall back to the
 // original nominal minimum if the electrical floor is changed independently.
@@ -487,11 +504,12 @@ static constexpr double FINAL_SLOWDOWN_DISTANCE_MM=350;
 static constexpr double FINAL_SPEED_MMPS=30;
 // Maximum requested slowing rate near a stop goal (mm/s^2); lower is gentler.
 static constexpr double FINAL_DECEL_MMPS2=150;
-// Median of coast mm / measured mm/s across 24 straight brake tests.
+// Median of coast mm / measured mm/s across 55 completed runs (24 earlier,
+// 31 full battery). Includes the 30.6 mm coast, excludes the unfinished reading.
 // Effective travel after neutral, not a second command delay. Zero disables prediction.
-static constexpr double COAST_SECONDS=0.0483;
+static constexpr double COAST_SECONDS=0.0474;
 // Linear below the lowest measurement (138.9 mm/s). Cap at the highest measured speed.
-static constexpr double COAST_MAX_SPEED_MMPS=282.8;
+static constexpr double COAST_MAX_SPEED_MMPS=294.7;
 static_assert(COAST_SECONDS>=0 && COAST_MAX_SPEED_MMPS>0 && WALL_BLEND_TAU_S>0 && WALL_CORRECTION_MMPS>0,
               "Invalid braking or wall response");
 static_assert(FINAL_SLOWDOWN_DISTANCE_MM>POSITION_TOLERANCE_MM && FINAL_SPEED_MMPS>0 &&
