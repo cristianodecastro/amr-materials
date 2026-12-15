@@ -226,11 +226,22 @@ constexpr double FinalSpeedLimit(double distance) {
   return navigation_config::FINAL_SPEED_MMPS+
       (navigation_config::SPEED_MMPS-navigation_config::FINAL_SPEED_MMPS)*smooth;
 }
-// Plan the powered ramp down to the slowest sustainable speed. The distance
-// coasted after neutral is a separate measurement, not the commanded ramp.
+// Only speed toward the target contributes to passive travel after cutoff.
+constexpr double CoastMM(double closing) {
+  return navigation_config::COAST_SECONDS *
+      std::min(navigation_config::COAST_MAX_SPEED_MMPS,std::max(0.0,closing));
+}
+// Choose the nearer of this control frame and the next for releasing power.
+// The half-frame allowance is for discrete sampling, not physical coasting.
+constexpr double ReleaseMM(double closing,double dt) {
+  if (closing<=0 || navigation_config::COAST_SECONDS==0) return 0;
+  return CoastMM(closing)+0.5*std::min(closing,navigation_config::COAST_MAX_SPEED_MMPS)*
+      std::min(dt,localization_config::CONTROL_PERIOD_S);
+}
+// Reserve the coast distance once, independently of the powered deceleration.
 constexpr double BrakingLimit(double distance,double closing,double minimum) {
   using namespace navigation_config;
-  const double available=std::max(0.0,distance-POSITION_TOLERANCE_MM-closing*BRAKE_RESPONSE_S);
+  const double available=std::max(0.0,distance-POSITION_TOLERANCE_MM-CoastMM(closing));
   const double braking=std::sqrt(minimum*minimum+2*FINAL_DECEL_MMPS2*available);
   return std::min(SPEED_MMPS,std::max(minimum,std::min(FinalSpeedLimit(distance),braking)));
 }
@@ -318,6 +329,7 @@ class GoalNavigationRoutine {
   bool carryHeading_=false;
   bool transitHeadingActive_=false;
   bool finalToleranceActive_=false;
+  bool coasting_=false;
   bool requireSettledHeading_=false,alignmentOnly_=false;
   bool refineRearHeading_=false,rearHeadingReliable_=false;
   double rearWallHeadingRad_=0;
@@ -422,5 +434,6 @@ class BackwardRetreatController {
   StoppedPoseWindow stoppedPose_;
   State state_=State::Idle;
   double started_=0,rampTime_=0,travel_=0,forward_=0;
+  double lastStepMM_=0,lastStepS_=0;
   std::string status_="Retreat not started";
 };

@@ -476,7 +476,7 @@ static constexpr double STOP_POSE_HEADING_EPS_DEG=0.10;
 // Prefer the most perpendicular consistent beam. Moving assistance keeps its
 // stricter REFERENCE_MIN_COMPONENT below. No forced turn occurs during capture.
 static constexpr double STOP_REFERENCE_MIN_COMPONENT=0.70;
-// Footprint protection only; XY position control has no predictive braking term.
+// Footprint protection has a separate lookahead from the goal coast estimate.
 static constexpr double CLEARANCE_RESPONSE_S=0.18;
 // TRANSLATION
 static constexpr double SPEED_MMPS=350,ACCEL_MMPS2=300;
@@ -487,9 +487,12 @@ static constexpr double FINAL_SLOWDOWN_DISTANCE_MM=350;
 static constexpr double FINAL_SPEED_MMPS=30;
 // Maximum requested slowing rate near a stop goal (mm/s^2); lower is gentler.
 static constexpr double FINAL_DECEL_MMPS2=150;
-// Provisional command latency. Coast after neutral is measured separately.
-static constexpr double BRAKE_RESPONSE_S=0.04;
-static_assert(BRAKE_RESPONSE_S>=0 && WALL_BLEND_TAU_S>0 && WALL_CORRECTION_MMPS>0,
+// Median of coast mm / measured mm/s across 24 straight brake tests.
+// Effective travel after neutral, not a second command delay. Zero disables prediction.
+static constexpr double COAST_SECONDS=0.0483;
+// Linear below the lowest measurement (138.9 mm/s). Cap at the highest measured speed.
+static constexpr double COAST_MAX_SPEED_MMPS=282.8;
+static_assert(COAST_SECONDS>=0 && COAST_MAX_SPEED_MMPS>0 && WALL_BLEND_TAU_S>0 && WALL_CORRECTION_MMPS>0,
               "Invalid braking or wall response");
 static_assert(FINAL_SLOWDOWN_DISTANCE_MM>POSITION_TOLERANCE_MM && FINAL_SPEED_MMPS>0 &&
     FINAL_SPEED_MMPS<=SPEED_MMPS && FINAL_DECEL_MMPS2>0,
