@@ -211,6 +211,10 @@ namespace arena_config {
 static constexpr bool HORIZONTAL_WALL_REFERENCE_ENABLED=true;
 static constexpr double HORIZONTAL_WALL_MIN_X_MM=700,HORIZONTAL_WALL_MAX_X_MM=1300;
 static constexpr double HORIZONTAL_WALL_SOUTH_Y_MM=1200,HORIZONTAL_WALL_NORTH_Y_MM=1220;
+// Only used to veto shortcuts. These zones are not sensor reference faces.
+static constexpr double STORAGE_MIN_X_MM=885,STORAGE_MAX_X_MM=1115;
+static constexpr double DELIVERY_BAND_TOP_MM=230;
+static constexpr double DIVIDER_MIN_X_MM=985,DIVIDER_MAX_X_MM=1015,DIVIDER_TOP_MM=600;
 }
 
 // On-demand USB still photos; no colour-processing or continuous capture.
@@ -504,14 +508,7 @@ static constexpr double FINAL_SLOWDOWN_DISTANCE_MM=350;
 static constexpr double FINAL_SPEED_MMPS=30;
 // Maximum requested slowing rate near a stop goal (mm/s^2); lower is gentler.
 static constexpr double FINAL_DECEL_MMPS2=150;
-// Median of coast mm / measured mm/s across 55 completed runs (24 earlier,
-// 31 full battery). Includes the 30.6 mm coast, excludes the unfinished reading.
-// Effective travel after neutral, not a second command delay. Zero disables prediction.
-static constexpr double COAST_SECONDS=0.0474;
-// Linear below the lowest measurement (138.9 mm/s). Cap at the highest measured speed.
-static constexpr double COAST_MAX_SPEED_MMPS=294.7;
-static_assert(COAST_SECONDS>=0 && COAST_MAX_SPEED_MMPS>0 && WALL_BLEND_TAU_S>0 && WALL_CORRECTION_MMPS>0,
-              "Invalid braking or wall response");
+static_assert(WALL_BLEND_TAU_S>0 && WALL_CORRECTION_MMPS>0,"Invalid wall response");
 static_assert(FINAL_SLOWDOWN_DISTANCE_MM>POSITION_TOLERANCE_MM && FINAL_SPEED_MMPS>0 &&
     FINAL_SPEED_MMPS<=SPEED_MMPS && FINAL_DECEL_MMPS2>0,
     "Final stopping envelope must fit the position tolerance and global speed limit");
@@ -528,6 +525,12 @@ static constexpr double TRANSIT_HEADING_START_RAD=TRANSIT_HEADING_START_DEG*robo
 static constexpr double TRANSIT_HEADING_RELEASE_RAD=TRANSIT_HEADING_RELEASE_DEG*robot_geometry::PI/180;
 // INTERMEDIATE POSES / SMOOTHING
 static constexpr double INTERMEDIATE_POSITION_TOLERANCE_MM=25,MIN_PASS_SPEED_MMPS=120;
+// Start steering toward the outgoing leg this far before an intermediate guide.
+// Zero restores direct guide tracking and disables corner speed planning.
+static constexpr double WAYPOINT_BLEND_MM=120;
+// Maximum shift of the steering target. Keep it inside the guide acceptance circle.
+static constexpr double WAYPOINT_LEAD_MM=20;
+static_assert(WAYPOINT_BLEND_MM>=0 && WAYPOINT_LEAD_MM>=0,"Invalid waypoint blending distances");
 static constexpr double INTERMEDIATE_HEADING_TOLERANCE_DEG=10;
 static constexpr double INTERMEDIATE_HEADING_TOLERANCE_RAD=INTERMEDIATE_HEADING_TOLERANCE_DEG*robot_geometry::PI/180;
 static constexpr double MIN_SEGMENT_MM=1;

@@ -480,21 +480,34 @@ constexpr bool FinalStoppingEnvelopeIsSmoothAndBounded() {
   return navigation_config::FINAL_DECEL_MMPS2<navigation_config::ACCEL_MMPS2;
 }
 static_assert(FinalStoppingEnvelopeIsSmoothAndBounded(),"Stop-goal speed tapers continuously to the configured final speed with gentler deceleration");
-static_assert(Near(navigation_detail::BrakingLimit(navigation_config::POSITION_TOLERANCE_MM,0,100),
+static_assert(Near(navigation_detail::BrakingLimit(navigation_config::POSITION_TOLERANCE_MM,100),
                    std::min(navigation_config::SPEED_MMPS,std::max(100.0,navigation_config::FINAL_SPEED_MMPS))),
               "Powered approach ends at the attainable speed floor");
-static_assert(navigation_detail::BrakingLimit(350,300,80)<=navigation_detail::BrakingLimit(350,0,80),
-              "Closing velocity cannot increase the braking speed limit");
-static_assert(navigation_detail::BrakingLimit(2000,0,80)<=navigation_config::SPEED_MMPS,
+static_assert(navigation_detail::BrakingLimit(100,80)<=navigation_detail::BrakingLimit(350,80),
+              "Approaching a goal cannot increase the braking speed limit");
+static_assert(navigation_detail::BrakingLimit(2000,80)<=navigation_config::SPEED_MMPS,
               "A distant target cannot override the navigation speed limit");
-static_assert(navigation_detail::ReleaseMM(-100,0.02)==0 && navigation_detail::CoastMM(0)==0,
-              "No coast credit for stationary or receding motion");
-static_assert(Near(navigation_detail::CoastMM(500),
-                   navigation_config::COAST_MAX_SPEED_MMPS*navigation_config::COAST_SECONDS),
-              "Coast prediction is bounded by the measured speed range");
-static_assert(navigation_detail::ReleaseMM(200,0.02)>=navigation_detail::CoastMM(200) &&
-              navigation_detail::ReleaseMM(200,0.5)<=navigation_detail::CoastMM(200)+100*localization_config::CONTROL_PERIOD_S,
-              "A delayed packet must not cause premature cutoff");
+
+constexpr bool GuideBlendGeometry() {
+  using navigation_detail::BlendGuide;
+  const auto corner=BlendGuide({400,0},{0,400},50,120);
+  const auto mirrored=BlendGuide({-400,0},{0,-400},50,120);
+  const auto disabled=BlendGuide({400,0},{0,400},50,0);
+  const auto reverse=BlendGuide({400,0},{-400,0},50,120);
+  const auto pivot=BlendGuide({0,0},{400,0},50,120);
+  return corner.offset.x==0 && corner.offset.y>=0 &&
+      corner.offset.y<=navigation_config::INTERMEDIATE_POSITION_TOLERANCE_MM &&
+      Near(corner.offset.y,-mirrored.offset.y) && Near(corner.speedCap,mirrored.speedCap) &&
+      disabled.offset.y==0 && disabled.speedCap==navigation_config::SPEED_MMPS &&
+      reverse.offset.x==0 && pivot.offset.x==0;
+}
+static_assert(GuideBlendGeometry(),"Guide blending must respect tolerance, symmetry and pivots");
+static_assert(navigation_detail::BlendClear({270,1660,-robot_geometry::PI/2},{290,1760,-robot_geometry::PI/2}),
+              "Storage approach has room for a short lead");
+static_assert(!navigation_detail::BlendClear({500,900,-robot_geometry::PI/2},{500,1020,-robot_geometry::PI/2}),
+              "The manipulator must not cut through the horizontal wall");
+static_assert(!navigation_detail::BlendClear({500,750,-robot_geometry::PI/2},{700,750,-robot_geometry::PI/2}),
+              "The lower divider prevents a low shortcut");
 
 constexpr bool MirroredMotionRouteAndFourStops() {
   using namespace position_driver_config;

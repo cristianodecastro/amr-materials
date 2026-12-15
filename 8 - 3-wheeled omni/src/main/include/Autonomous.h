@@ -226,22 +226,61 @@ constexpr double FinalSpeedLimit(double distance) {
   return navigation_config::FINAL_SPEED_MMPS+
       (navigation_config::SPEED_MMPS-navigation_config::FINAL_SPEED_MMPS)*smooth;
 }
-// Only speed toward the target contributes to passive travel after cutoff.
-constexpr double CoastMM(double closing) {
-  return navigation_config::COAST_SECONDS *
-      std::min(navigation_config::COAST_MAX_SPEED_MMPS,std::max(0.0,closing));
+// Bound the shortcut by its swept rectangle at the current heading. Rotation
+// and live range checks remain in LimitClearance. A veto restores direct tracking.
+constexpr bool BlendClear(RobotPose pose,RobotPose aim) {
+  using namespace arena_config;
+  const double margin=robot_bounds_config::CLEARANCE_MM;
+  const double west=std::min(pose.x_MM,aim.x_MM)-FootprintSupport(pose.headingRad,-1,0)-margin;
+  const double east=std::max(pose.x_MM,aim.x_MM)+FootprintSupport(pose.headingRad,1,0)+margin;
+  const double south=std::min(pose.y_MM,aim.y_MM)-FootprintSupport(pose.headingRad,0,-1)-margin;
+  const double north=std::max(pose.y_MM,aim.y_MM)+FootprintSupport(pose.headingRad,0,1)+margin;
+  if (west<0 || east>localization_config::ARENA_WIDTH_MM || south<DELIVERY_BAND_TOP_MM ||
+      north>localization_config::ARENA_HEIGHT_MM) return false;
+  if (east>DIVIDER_MIN_X_MM && west<DIVIDER_MAX_X_MM && south<DIVIDER_TOP_MM) return false;
+  if (east>STORAGE_MIN_X_MM && west<STORAGE_MAX_X_MM && north>HORIZONTAL_WALL_NORTH_Y_MM) return false;
+  return east<=HORIZONTAL_WALL_MIN_X_MM || west>=HORIZONTAL_WALL_MAX_X_MM ||
+         north<=HORIZONTAL_WALL_SOUTH_Y_MM || south>=HORIZONTAL_WALL_NORTH_Y_MM;
 }
-// Choose the nearer of this control frame and the next for releasing power.
-// The half-frame allowance is for discrete sampling, not physical coasting.
-constexpr double ReleaseMM(double closing,double dt) {
-  if (closing<=0 || navigation_config::COAST_SECONDS==0) return 0;
-  return CoastMM(closing)+0.5*std::min(closing,navigation_config::COAST_MAX_SPEED_MMPS)*
-      std::min(dt,localization_config::CONTROL_PERIOD_S);
-}
-// Reserve the coast distance once, independently of the powered deceleration.
-constexpr double BrakingLimit(double distance,double closing,double minimum) {
+
+// A virtual steering point never replaces the actual guide for arrival checks.
+struct GuideBlend {
+  ArenaPoint offset;
+  double speedCap;
+};
+constexpr GuideBlend BlendGuide(ArenaPoint incoming,ArenaPoint outgoing,double distance,
+                                double lookahead=navigation_config::WAYPOINT_BLEND_MM) {
   using namespace navigation_config;
-  const double available=std::max(0.0,distance-POSITION_TOLERANCE_MM-CoastMM(closing));
+  const GuideBlend direct{{0,0},SPEED_MMPS};
+  const double a=std::hypot(incoming.x,incoming.y),b=std::hypot(outgoing.x,outgoing.y);
+  const double tolerance=INTERMEDIATE_POSITION_TOLERANCE_MM;
+  const double start=std::min(lookahead,0.5*std::min(a,b));
+  const double lead=std::min(WAYPOINT_LEAD_MM,0.8*tolerance);
+  if (start<=tolerance || lead<=0) return direct;
+
+  const double cosine=std::max(-1.0,std::min(1.0,
+      (incoming.x*outgoing.x+incoming.y*outgoing.y)/(a*b)));
+  // Near reversals must reach the guide before changing direction.
+  if (cosine < -0.70710678) return direct;
+  const double t=std::max(0.0,std::min(1.0,(start-distance)/(start-tolerance)));
+  const double shift=lead*t*t*(3-2*t);
+  double cap=SPEED_MMPS;
+  if (cosine<0.9999) {
+    // A tangent arc with radius R misses the vertex by R*(sec(turn/2)-1).
+    // Use that radius to budget corner speed and allow deceleration on entry.
+    const double c=std::sqrt((1+cosine)/2),tanHalf=std::sqrt((1-cosine)/(1+cosine));
+    const double radius=std::min(lead*c/(1-c),start/tanHalf);
+    const double approach=std::max(0.0,distance-radius*tanHalf);
+    const double cornerSquared=std::max(MIN_PASS_SPEED_MMPS*MIN_PASS_SPEED_MMPS,ACCEL_MMPS2*radius);
+    cap=std::min(cap,std::sqrt(cornerSquared+2*ACCEL_MMPS2*approach));
+  }
+  return {{shift*outgoing.x/b,shift*outgoing.y/b},cap};
+}
+
+// Powered deceleration only. Neutral is commanded at the actual goal tolerance.
+constexpr double BrakingLimit(double distance,double minimum) {
+  using namespace navigation_config;
+  const double available=std::max(0.0,distance-POSITION_TOLERANCE_MM);
   const double braking=std::sqrt(minimum*minimum+2*FINAL_DECEL_MMPS2*available);
   return std::min(SPEED_MMPS,std::max(minimum,std::min(FinalSpeedLimit(distance),braking)));
 }
@@ -329,7 +368,6 @@ class GoalNavigationRoutine {
   bool carryHeading_=false;
   bool transitHeadingActive_=false;
   bool finalToleranceActive_=false;
-  bool coasting_=false;
   bool requireSettledHeading_=false,alignmentOnly_=false;
   bool refineRearHeading_=false,rearHeadingReliable_=false;
   double rearWallHeadingRad_=0;
@@ -434,6 +472,5 @@ class BackwardRetreatController {
   StoppedPoseWindow stoppedPose_;
   State state_=State::Idle;
   double started_=0,rampTime_=0,travel_=0,forward_=0;
-  double lastStepMM_=0,lastStepS_=0;
   std::string status_="Retreat not started";
 };

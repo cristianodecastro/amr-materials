@@ -743,19 +743,11 @@ void GoalNavigationRoutine::Update(const NavigationInput& input) {
 
   // Wall assistance changes this tick's local control pose only. A stopped
   // reference commits to localization separately, with the drive neutral.
-  CorrectFromWalls(in, !coasting_);
+  CorrectFromWalls(in);
   controlPose_ = m.pose;
   const double positionError = std::hypot(goal_.x_MM - m.pose.x_MM, goal_.y_MM - m.pose.y_MM);
   const double headingError = std::fabs(robot_geometry::Wrap(goal_.headingRad - m.pose.headingRad));
-  // A predicted arrival is only a request for neutral. Wait for actual rest
-  // before deciding whether the usual XY and heading checks have passed.
-  if (coasting_) {
-    if (!stoppedPose_.Update(input.motion.pose, m.now, StationaryForReference(input))) return;
-    coasting_ = false;
-    stoppedPose_.Reset();
-  }
   DriveRoute(in, previousYaw);
-  if (coasting_) return;
   LimitClearance(in);
   if (leg_ + 1 == route_.size() && positionError <= navigation_config::POSITION_TOLERANCE_MM &&
       headingError <= heading_control_config::HEADING_TOLERANCE_RAD) {
@@ -1002,7 +994,6 @@ bool GoalNavigationRoutine::StartGoal(RobotPose goal, const NavigationInput& in,
   legStart_ = {start.x_MM, start.y_MM};
   carryHeading_ = transitHeadingActive_ = false;
   finalToleranceActive_ = false;
-  coasting_ = false;
   transitHeadingTarget_ = in.motion.pose.headingRad;
   goal_ = goal;
   goal_.headingRad = robot_geometry::Wrap(goal_.headingRad);
@@ -1186,6 +1177,7 @@ void GoalNavigationRoutine::DriveRoute(const NavigationInput& in, double previou
 
   const double tolerance = intermediate ? navigation_config::INTERMEDIATE_POSITION_TOLERANCE_MM
                                         : navigation_config::POSITION_TOLERANCE_MM;
+  bool blending = false;
   const double angle = robot_geometry::ArenaAngle(m.pose.headingRad), co = std::cos(angle), si = std::sin(angle);
   if (distance <= tolerance) {
     // Neutral inside tolerance: do not turn a deceleration tail into minimum PWM.
@@ -1194,27 +1186,27 @@ void GoalNavigationRoutine::DriveRoute(const NavigationInput& in, double previou
     worldVX_ = worldVY_ = 0;
   } else {
     double cap = navigation_config::SPEED_MMPS;
-    if (!intermediate) {
-      const double f = (co * dx + si * dy) / distance, l = (-si * dx + co * dy) / distance;
-      const double closing = std::max(0.0, f * in.forwardMMps + l * in.leftMMps);
-      // Straight brake samples do not characterize a turn or large side slip.
-      // Require the predicted 2D landing point to be inside the goal circle.
-      const double side = f * in.leftMMps - l * in.forwardMMps;
-      if (!transitHeadingActive_ && std::fabs(headingError) <= release &&
-          std::fabs(m.yawRateRadps) <= robot_geometry::Radians(heading_control_config::STATIONARY_YAW_DPS) &&
-          distance <= navigation_detail::ReleaseMM(closing, rampDt) &&
-          std::hypot(distance - navigation_detail::CoastMM(closing),
-                     navigation_detail::CoastMM(std::fabs(side))) <= tolerance) {
-        Stop();
-        worldVX_ = worldVY_ = 0;
-        ResetIntegrals();
-        stoppedPose_.Reset();
-        coasting_ = true;
-        status_ = "Goal: coasting to rest";
-        return;
+    ArenaPoint error = {dx, dy};
+    if (intermediate && !inPlace) {
+      const auto& next = route_[leg_ + 1];
+      const auto blend = navigation_detail::BlendGuide(
+          {target.x_MM - legStart_.x, target.y_MM - legStart_.y},
+          {next.x_MM - target.x_MM, next.y_MM - target.y_MM}, distance);
+      cap = blend.speedCap;
+      // Respect required guide headings and keep the full footprint clear.
+      // The live range/clearance limiter still runs after the velocity ramp.
+      const RobotPose aim = {target.x_MM + blend.offset.x, target.y_MM + blend.offset.y, m.pose.headingRad};
+      if ((blend.offset.x != 0 || blend.offset.y != 0) &&
+          (requiredHeading <= 0 || std::fabs(headingError) <= requiredHeading) &&
+          navigation_detail::BlendClear(m.pose, aim)) {
+        error.x += blend.offset.x;
+        error.y += blend.offset.y;
+        blending = true;
       }
+    } else if (!intermediate) {
+      const double f = (co * dx + si * dy) / distance, l = (-si * dx + co * dy) / distance;
       const double floor = ApproachFloor(f, l);
-      cap = navigation_detail::BrakingLimit(distance, closing, floor);
+      cap = navigation_detail::BrakingLimit(distance, floor);
       // Near the floor, integrating a demand for slower motion only stores a
       // push for the next correction. Keep proportional steering available.
       if (cap <= floor + 1e-6) {
@@ -1223,14 +1215,15 @@ void GoalNavigationRoutine::DriveRoute(const NavigationInput& in, double previou
       }
     }
     const auto ramped = navigation_detail::PositionVelocityRequest(
-        xyIntegral_, {dx, dy}, {worldVX_, worldVY_}, cap,
+        xyIntegral_, error, {worldVX_, worldVY_}, cap,
         intermediate ? navigation_config::MIN_PASS_SPEED_MMPS : 0, rampDt, !intermediate);
     worldVX_ = ramped.x;
     worldVY_ = ramped.y;
   }
   forward_ = co * worldVX_ + si * worldVY_;
   left_ = -si * worldVX_ + co * worldVY_;
-  status_ = intermediate ? "Intermediate: XY PI + velocity ramp" : "Goal: XY PI + velocity ramp";
+  status_ = blending ? "Blending waypoint" :
+            intermediate ? "Intermediate: XY PI + velocity ramp" : "Goal: XY PI + velocity ramp";
 }
 
 void GoalNavigationRoutine::LimitClearance(const NavigationInput& in) {
@@ -1957,7 +1950,6 @@ bool BackwardRetreatController::Start(const RobotPose& pose, double now) {
   startPose_ = pose;
   started_ = now;
   rampTime_ = travel_ = 0;
-  lastStepMM_ = lastStepS_ = 0;
   state_ = State::Moving;
   status_ = "Retreat: starting backward immediately; heading correction off";
   return true;
@@ -1988,7 +1980,6 @@ void BackwardRetreatController::Update(const MotionInput& m, bool stationary) {
     Fail("Retreat: control/IMU unavailable - stopped");
     return;
   }
-  const double previousTravel = travel_;
   travel_ = navigation_detail::BackwardProgressMM(startPose_, m.pose);
   if (state_ == State::Settling) {
     // Completion is latched: coast/pose noise never restarts translation.
@@ -1998,17 +1989,10 @@ void BackwardRetreatController::Update(const MotionInput& m, bool stationary) {
     }
     return;
   }
-  // Two encoder intervals reduce quantization noise. Ignore the first frame
-  // inherited from tape seeking and never credit displacement across the line.
-  const double step = travel_ - previousTravel;
-  const double speed = accelerating && lastStepS_ > 0 ? (step + lastStepMM_) / (m.dt + lastStepS_) : 0;
-  lastStepMM_ = step;
-  lastStepS_ = accelerating ? m.dt : 0;
-  const double release = navigation_detail::ReleaseMM(speed, m.dt);
-  if (travel_ + release >= cfg::BACKWARD_AFTER_TAPE_MM) {
+  if (travel_ >= cfg::BACKWARD_AFTER_TAPE_MM) {
     state_ = State::Settling;
     stoppedPose_.Reset();
-    status_ = "Retreat: coasting to rest";
+    status_ = "Retreat distance reached; settling";
     return;
   }
   if (m.now - started_ >= cfg::RETREAT_TIMEOUT_S) {
